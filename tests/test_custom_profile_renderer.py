@@ -346,8 +346,9 @@ def test_custom_profile_run_measurement_preserves_spacing_bounds_and_empty_runs(
 
     mono_run = TextRun("AB", replace(style, mspace=8.0))
     renderer.tmp_mspace_advance = lambda _value: 8.0  # type: ignore[method-assign]
+    # Each glyph's ink is centred on its 8-unit cell (A at 4, B at 9.5 + 4), as TMP's monoAdvance does.
     assert renderer.measure_tmp_run(_MetricsFont(), mono_run, "Rodin", 24.0) == renderer_mod.TMPRunMeasure(
-        17.5, 0.5, 15.5, -5.0, 1.0
+        17.5, 2.0, 15.0, -5.0, 1.0
     )
 
     empty = TextRun("", style)
@@ -3059,6 +3060,39 @@ def test_custom_profile_preferred_percent_indent_keeps_fixed_points_beyond_50k(t
 
     assert renderer.tmp_preferred_percent_indent_margin_width(layout) == pytest.approx(1064.0 / (1.0 - 0.983))
     assert renderer_mod.TMP_PERCENT_INDENT_MAX_MARGIN_WIDTH >= 1_000_000.0
+
+
+def test_custom_profile_mspace_preferred_width_follows_tmp_text_width(tmp_path: Path, monkeypatch) -> None:
+    # TMP takes a line's preferred width from its last visible character, |m_xAdvance| + advance,
+    # after <mspace> has moved m_xAdvance by mspace / 2 - (width / 2 + bearingX). A JP card draws its
+    # irises as <mspace=5>●; the advance sum (5) left the rect ~250 units narrow, so each
+    # left-aligned glyph sat ~135 px right of the client.
+    renderer = _make_renderer(tmp_path)
+    metrics = _glyph_metrics(width=160.0, bearing_x=10.0, advance=180.0)
+    monkeypatch.setattr(renderer, "tmp_native_glyph_metrics", lambda *_args, **_kwargs: metrics)
+    mono = replace(_base_tmp_style(), mspace=5.0)
+    font_path = tmp_path / "font.ttf"
+
+    def width(runs: list[tuple[TextRun, float, float]], line_width: float) -> float:
+        return renderer.tmp_native_preferred_line_width(runs, line_width, "font", font_path)
+
+    assert width([(TextRun("●", mono), 0.0, 5.0)], 5.0) == pytest.approx(87.5 + 180.0)
+    assert width([(TextRun("●●●", replace(mono, mspace=10.0)), 0.0, 30.0)], 30.0) == pytest.approx(65.0 + 180.0)
+    # Trailing whitespace does not update TMP's textWidth.
+    assert width([(TextRun("● ", mono), 0.0, 10.0)], 10.0) == pytest.approx(87.5 + 180.0)
+    # A line ending in a proportional character keeps the advance sum.
+    mixed = [(TextRun("●", mono), 0.0, 5.0), (TextRun("A", _base_tmp_style()), 5.0, 12.0)]
+    assert width(mixed, 17.0) == 17.0
+    assert width([], 3.0) == 3.0
+
+
+def test_custom_profile_mspace_centres_the_inked_glyph(tmp_path: Path) -> None:
+    renderer = _make_renderer(tmp_path)
+    # 、 sits in the lower left of its em box; TMP centres its ink, not the box, on the cell.
+    metrics = _glyph_metrics(width=20.0, bearing_x=8.0, advance=100.0)
+    offset = renderer.tmp_mspace_glyph_offset(5.0, metrics)
+    assert offset == pytest.approx(2.5 - 18.0)
+    assert offset + metrics.bearing_x + metrics.width / 2 == pytest.approx(2.5)
 
 
 def test_custom_profile_percent_indent_fixed_point_converges(tmp_path: Path, monkeypatch) -> None:

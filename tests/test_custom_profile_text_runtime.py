@@ -577,7 +577,8 @@ def test_native_character_layout_advance_and_metric_modes(tmp_path: Path, monkey
         "A", style, "font", tmp_path / "font.ttf", 0, 0, 2.0, 1.0, 0, -999, 999, 0, "mesh", 1.0, 0.2
     )
     assert info.visible is True
-    assert info.glyph_origin_x == 4.0
+    # 2 + 10 / 2 - (6 / 2 + 1): the inked glyph, not its em box, is centred on the mspace cell.
+    assert info.glyph_origin_x == 3.0
     assert info.sdf_scale == 0.5
     assert (next_x, visible_count) == (20.0, 1)
     assert ascender >= info.adjusted_ascender

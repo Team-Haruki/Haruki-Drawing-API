@@ -6982,7 +6982,16 @@ class PNGRenderer:
 
             line_height = line_ascender - line_descender + raw_line_gap * base_scale
             line_width = max(1.0, line_width)
-            rendered_width = max(rendered_width, line_width)
+            rendered_width = max(
+                rendered_width,
+                self.tmp_native_preferred_line_width(
+                    run_metrics,
+                    line_width,
+                    font_name,
+                    font_path,
+                    source_metrics_only=source_metrics_only,
+                ),
+            )
             accumulated_line_height = max(accumulated_line_height, -baseline + line_height)
             native_lines.append(
                 TMPNativeLineInfo(
@@ -7202,8 +7211,7 @@ class PNGRenderer:
         vertex_padding = self.tmp_native_vertex_padding(font_name, style, outline_dilate)
         glyph_origin_x = x_advance
         if style.mspace is not None:
-            mono_advance = self.tmp_mspace_advance(style.mspace)
-            glyph_origin_x += (mono_advance - metrics.advance) * 0.5
+            glyph_origin_x += self.tmp_mspace_glyph_offset(style.mspace, metrics)
         raw_left_x = glyph_origin_x + metrics.bearing_x
         raw_right_x = raw_left_x + metrics.width
         raw_top_y = metrics.bearing_y
@@ -8057,6 +8065,48 @@ class PNGRenderer:
         # faceInfo.scale a second time.
         return mspace
 
+    def tmp_mspace_glyph_offset(self, mspace: float, metrics: TMPGlyphMetrics) -> float:
+        # TMP's monoAdvance: m_xAdvance moves by mspace / 2 - (glyph width / 2 + bearingX) before the
+        # glyph is placed at m_xAdvance + bearingX, so the visible glyph, not its em box, is centred on
+        # the mspace cell. For a glyph that sits off-centre in its em box (、, （) the two differ.
+        return self.tmp_mspace_advance(mspace) * 0.5 - (metrics.width * 0.5 + metrics.bearing_x)
+
+    def tmp_native_preferred_line_width(
+        self,
+        run_metrics: list[tuple[TextRun, float, float]],
+        line_width: float,
+        font_name: str,
+        font_path: Path,
+        *,
+        source_metrics_only: bool = False,
+    ) -> float:
+        # CalculatePreferredValues measures every visible character as
+        # textWidth = |m_xAdvance| + horizontalAdvance * scale, and <mspace> has already moved
+        # m_xAdvance by monoAdvance (tmp_mspace_glyph_offset) at that point. The line's preferred
+        # width is the textWidth of its last visible character. For a monospaced glyph wider than its
+        # cell this is far more than the advance sum: <mspace=5>● is about 1.5 glyph advances wide, so
+        # the ContentSizeFitter rect grows and a left-aligned glyph moves left. A line whose last
+        # visible character is not monospaced keeps the advance sum.
+        for run, run_x, _run_w in reversed(run_metrics):
+            chars = [char for char in run.text if char not in {"\r", "\n"}]
+            for index in range(len(chars) - 1, -1, -1):
+                char = chars[index]
+                if not self.tmp_native_visible_character(char):
+                    continue
+                if run.style.mspace is None:
+                    return line_width
+                metrics = self.tmp_native_glyph_metrics(
+                    font_name,
+                    font_path,
+                    char,
+                    run.style,
+                    source_metrics_only=source_metrics_only,
+                )
+                x_before = run_x + index * self.tmp_mspace_advance(run.style.mspace)
+                text_width = abs(x_before + self.tmp_mspace_glyph_offset(run.style.mspace, metrics)) + metrics.advance
+                return max(1.0, text_width)
+        return line_width
+
     def tmp_layout_scale_x(self, style: TextStyle) -> float:
         return self.tmp_preferred_layout_scale_x(style)
 
@@ -8445,9 +8495,8 @@ class PNGRenderer:
             advance = metrics.advance
             glyph_origin_x = cursor
             if run.style.mspace is not None:
-                mono_advance = self.tmp_mspace_advance(run.style.mspace)
-                glyph_origin_x += (mono_advance - advance) * 0.5
-                advance = mono_advance
+                glyph_origin_x += self.tmp_mspace_glyph_offset(run.style.mspace, metrics)
+                advance = self.tmp_mspace_advance(run.style.mspace)
             spacing = (
                 self.tmp_character_spacing_advance(run.style, font_name, font_size, current_em_scale)
                 if idx != last_index
@@ -11588,9 +11637,8 @@ class PNGRenderer:
                 raise ValueError(f"source font metrics are unavailable for U+{ord(ch):04X}")
             glyph_origin_x, advance = cursor, metrics.advance
             if run.style.mspace is not None:
-                mono_advance = self.tmp_mspace_advance(run.style.mspace)
-                glyph_origin_x += (mono_advance - advance) * 0.5
-                advance = mono_advance
+                glyph_origin_x += self.tmp_mspace_glyph_offset(run.style.mspace, metrics)
+                advance = self.tmp_mspace_advance(run.style.mspace)
             if run.text and self.tmp_native_visible_character(ch) and metrics.width > 0 and metrics.height > 0:
                 raw_left = glyph_origin_x + metrics.bearing_x
                 raw_right = raw_left + metrics.width
@@ -11990,7 +12038,16 @@ class PNGRenderer:
             state.max_text_ascender = line_ascender
         line_height = line_ascender - line_descender + config.raw_line_gap * config.base_scale
         line_width = max(1.0, line_width)
-        state.rendered_width = max(state.rendered_width, line_width)
+        state.rendered_width = max(
+            state.rendered_width,
+            self.tmp_native_preferred_line_width(
+                run_metrics,
+                line_width,
+                config.font_name,
+                config.font_path,
+                source_metrics_only=config.source_metrics_only,
+            ),
+        )
         state.accumulated_line_height = max(state.accumulated_line_height, -baseline + line_height)
         state.lines.append(
             TMPNativeLineInfo(
