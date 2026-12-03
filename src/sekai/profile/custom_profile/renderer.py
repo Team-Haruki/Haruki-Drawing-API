@@ -10186,6 +10186,8 @@ class PNGRenderer:
                 quad_w, quad_h = self.tmp_native_unrotated_quad_size(char_info)
                 if field_img.size != (quad_w, quad_h):
                     field_img = field_img.resize_bicubic((quad_w, quad_h))
+                if self.tmp_native_vertex_scale_x(style) < 0.0:
+                    field_img = self.tmp_mirror_field_x(field_img)
                 local_left, local_top = self.tmp_native_glyph_position(char_info, x_origin, baseline_y, field_img.size)
                 direct_glyphs.append((field_img, glyph_asset, style, local_left, local_top))
         return direct_glyphs
@@ -10566,13 +10568,26 @@ class PNGRenderer:
             top=top,
         )
 
+    def tmp_mirror_field_x(self, field: GrayField | FloatField) -> GrayField | FloatField:
+        # A negative <scale> mirrors TMP's quad about its centre and the UVs stay on their corners, so
+        # the glyph shows mirrored inside the same box.
+        import numpy as np
+
+        mirrored = np.ascontiguousarray(np.asarray(field)[:, ::-1])
+        if isinstance(field, FloatField):
+            return FloatField.from_array(mirrored)
+        return GrayField(field.width, field.height, mirrored.tobytes())
+
     def tmp_direct_sdf_geometry_corners(
         self,
         char_info: TMPNativeCharacterInfo,
         x_origin: float,
         baseline_y: float,
     ) -> tuple[tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]] | None:
-        if abs(char_info.style.rotate) < 1.0e-6:
+        # A negative <scale> mirrors TMP's quad about its centre (the UVs stay on their corners), so
+        # the glyph has to be mapped through the corners; the axis-aligned box would drop the mirror.
+        mirrored = self.tmp_native_vertex_scale_x(char_info.style) < 0.0
+        if abs(char_info.style.rotate) < 1.0e-6 and not mirrored:
             return None
         return (
             (x_origin + char_info.top_left_x, baseline_y - char_info.top_left_y),
