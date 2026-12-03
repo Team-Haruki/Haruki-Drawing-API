@@ -10,6 +10,7 @@ import pytest
 from src.sekai.profile.custom_profile import drawer as custom_profile_drawer, renderer as renderer_mod
 from src.sekai.profile.custom_profile.card_prefab import CardAlphaMaskOp, CardCoverArtOp
 from src.sekai.profile.custom_profile.drawer import _optional_region_file, _region_path_candidates, _require_region_path
+from src.sekai.profile.custom_profile.float_field import FloatField
 from src.sekai.profile.custom_profile.general_prefab import (
     GeneralTextOp,
     GeneralViewportOp,
@@ -3093,6 +3094,54 @@ def test_custom_profile_mspace_centres_the_inked_glyph(tmp_path: Path) -> None:
     offset = renderer.tmp_mspace_glyph_offset(5.0, metrics)
     assert offset == pytest.approx(2.5 - 18.0)
     assert offset + metrics.bearing_x + metrics.width / 2 == pytest.approx(2.5)
+
+
+def test_custom_profile_negative_scale_mirrors_glyphs(tmp_path: Path, monkeypatch) -> None:
+    # <scale=-4.2> mirrors TMP's quad about its centre with the UVs on their corners. A JP card
+    # draws hair strands as mirrored, stretched ～; drawn unmirrored they curved the wrong way.
+    renderer = _make_renderer(tmp_path, tmp_scale_mode="fx-native")
+    assert renderer.tmp_mirror_field_x(GrayField(3, 2, bytes([1, 2, 3, 4, 5, 6]))).pixels == bytes([3, 2, 1, 6, 5, 4])
+    floats = FloatField.from_array(np.array([[0.0, 0.5, 1.0]], dtype=np.float32))
+    assert np.asarray(renderer.tmp_mirror_field_x(floats)).tolist() == [[1.0, 0.5, 0.0]]
+
+    def char(scale_x: float) -> SimpleNamespace:
+        return SimpleNamespace(
+            line_index=0,
+            visible=True,
+            char="～",
+            style=replace(_base_tmp_style(), scale_x=scale_x),
+            top_left_x=9.0,
+            top_left_y=5.0,
+            top_right_x=1.0,
+            top_right_y=5.0,
+            bottom_right_x=1.0,
+            bottom_right_y=-1.0,
+            bottom_left_x=9.0,
+            bottom_left_y=-1.0,
+        )
+
+    # The deferred atlas path maps the field through the quad corners.
+    corners = renderer.tmp_direct_sdf_geometry_corners(char(-4.2), 10.0, 20.0)
+    assert corners == ((19.0, 15.0), (11.0, 15.0), (11.0, 21.0), (19.0, 21.0))
+    assert renderer.tmp_direct_sdf_geometry_corners(char(4.2), 10.0, 20.0) is None
+
+    # The local field path places an axis-aligned field, so the field itself is mirrored.
+    field = GrayField(2, 1, bytes([10, 200]))
+    monkeypatch.setattr(renderer, "render_tmp_sdf_character_field", lambda *_args, **_kwargs: (field,) + (None,) * 4)
+    monkeypatch.setattr(renderer, "tmp_native_unrotated_quad_size", lambda *_: (2, 1))
+    monkeypatch.setattr(renderer, "tmp_native_glyph_position", lambda *_: (0.0, 0.0))
+    monkeypatch.setattr(renderer, "use_em_block", lambda *_: False)
+
+    def glyph_pixels(scale_x: float) -> bytes:
+        layout = SimpleNamespace(characters=[char(scale_x)], lines=[SimpleNamespace(index=0, width=1.0)])
+        glyphs = renderer.prepare_tmp_direct_sdf_glyphs(
+            "font", tmp_path / "font.ttf", layout, [0.0], "left", 1.0, 0.0, 0.0, "#000000", 0.0
+        )
+        assert glyphs is not None
+        return glyphs[0][0].pixels
+
+    assert glyph_pixels(-4.2) == bytes([200, 10])
+    assert glyph_pixels(4.2) == bytes([10, 200])
 
 
 def test_custom_profile_percent_indent_fixed_point_converges(tmp_path: Path, monkeypatch) -> None:
