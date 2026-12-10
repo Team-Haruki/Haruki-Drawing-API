@@ -137,6 +137,41 @@ def test_rich_query_draws_one_row_per_rank_with_optional_profile_parts(framed) -
     assert not any("还差" in text or "领先" in text for text in texts)
 
 
+@pytest.mark.parametrize("builder", ["query", "check_room"])
+def test_rich_rows_widen_their_columns_for_long_scores_and_ranks(framed, builder) -> None:
+    """A 1 亿+ score overflowed the fixed score column and failed the render; a 4-digit rank was clipped."""
+    ranks = [
+        _rank(1, name="Top", score=1_234_567_890, profile=_profile(honors=3, frame=True)),
+        _rank(1_000, name="Thousand", score=123_456_789, profile=_profile(honors=1)),
+        _rank(100_000, name="Far", score=99_999),
+    ]
+    common = {"aggregate_at": NOW_MS + 86_400_000, "wl_chara_icon_path": None}
+    if builder == "query":
+        request = _request(id=42, name="Event", ranks=ranks, prev_ranks=None, next_ranks=None, **common)
+        canvas = asyncio.run(drawer._build_sk_canvas(request))
+    else:
+        request = _request(
+            eid=42,
+            event_name="Event",
+            name=None,
+            username=None,
+            ranks=ranks,
+            prev_rank=None,
+            next_rank=None,
+            update_at=NOW,
+            **common,
+        )
+        canvas = asyncio.run(drawer._build_cf_canvas(request))
+    canvas._get_self_size()  # lays out every row; an overflowing column raises here
+    boxes = {item.text: item for item in _walk(canvas) if isinstance(item, TextBox)}
+    for text in ("1", "1,000", "100,000", "123456.7890w", "12345.6789w"):
+        assert boxes[text]._get_lines() == [text]
+    columns = rich._row_columns(ranks)
+    assert columns.rank_w > rich.RANK_W
+    assert columns.score_w > rich.SCORE_W
+    assert rich._row_columns([_rank(5, score=1_000_000)]) == rich._RowColumns()
+
+
 def test_honor_plates_beyond_the_row_width_are_dropped() -> None:
     main, sub = Canvas(w=380, h=80), Canvas(w=180, h=80)
     honors = [(main, "a"), (sub, "b"), (sub, "c")]
