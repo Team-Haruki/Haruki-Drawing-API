@@ -1,9 +1,35 @@
 # 绘图所需的数据类型
 from datetime import datetime, timedelta
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from src.sekai.base.timezone import TimeZoneRequest, localize_datetime, parse_datetime_utc
+from src.sekai.honor.model import HonorRequest
+from src.sekai.profile.model import PlayerFramePaths
+
+# ``layout`` of the player-centred pages (query, check room). The raw key decides; an absent or
+# unknown value draws the classic text layout, so a caller that never sends it renders as before.
+SK_LAYOUT_RICH = "rich"
+
+
+class RankPlayerProfile(BaseModel):
+    r"""RankPlayerProfile
+
+    排行榜上一名玩家的展示资料（卡头、称号牌、头像框），只在 rich 版式里绘制
+
+    Attributes
+    ----------
+    leader_image_path : str | None
+        队长卡缩略图路径
+    honors : list[HonorRequest]
+        称号牌（与个人资料页同一结构，最多绘制前 3 个）
+    frame_paths : PlayerFramePaths | None
+        头像框各部件路径（与个人资料页同一结构，按横版玩家格绘制）
+    """
+
+    leader_image_path: str | None = None
+    honors: list[HonorRequest] = Field(default_factory=list)
+    frame_paths: PlayerFramePaths | None = None
 
 
 class RankInfo(BaseModel):
@@ -35,6 +61,8 @@ class RankInfo(BaseModel):
         本小时周回数
     record_start_at : Optional[datetime]
         记录开始时间
+    profile : Optional[RankPlayerProfile]
+        玩家展示资料（rich 版式使用；缺省时该玩家只绘制名字）
     """
 
     rank: int
@@ -48,6 +76,7 @@ class RankInfo(BaseModel):
     min20_times_3_speed: int | None = None
     hour_round: int | None = None
     record_start_at: datetime | None = None
+    profile: RankPlayerProfile | None = None
 
     @field_validator("time", "record_start_at", mode="before")
     @classmethod
@@ -204,6 +233,8 @@ class SKRequest(TimeZoneRequest):
         上一名排名数据
     next_ranks : Optional[RankInfo]
         下一名排名数据
+    layout : Optional[str]
+        版式：``rich`` 按游戏内排行榜逐行绘制玩家；缺省或其他值为经典文字版式
     """
 
     id: int
@@ -215,6 +246,7 @@ class SKRequest(TimeZoneRequest):
     chara_icon_path: str | None = None
     prev_ranks: RankInfo | None = None
     next_ranks: RankInfo | None = None
+    layout: str | None = None
 
     def model_post_init(self, __context, /) -> None:
         super().model_post_init(__context)
@@ -258,6 +290,8 @@ class CFRequest(TimeZoneRequest):
         数据更新时间
     wl_chara_icon_path : str | None
         World Link角色图标路径
+    layout : str | None
+        版式：``rich`` 按游戏内排行榜逐行绘制玩家；缺省或其他值为经典文字版式
     """
 
     eid: int
@@ -271,6 +305,7 @@ class CFRequest(TimeZoneRequest):
     aggregate_at: int
     update_at: datetime
     wl_chara_icon_path: str | None = None
+    layout: str | None = None
 
     @field_validator("update_at", mode="before")
     @classmethod
@@ -312,6 +347,10 @@ class CSBRequest(TimeZoneRequest):
         数据更新时间
     wl_chara_icon_path : str | None
         World Link角色图标路径
+    layout : str | None
+        版式：``rich`` 在热力图上方绘制该玩家的排行榜横条和轨迹汇总；缺省或其他值为经典版式
+    profile : RankPlayerProfile | None
+        该玩家的展示资料（rich 版式使用）
     """
 
     eid: int
@@ -321,6 +360,8 @@ class CSBRequest(TimeZoneRequest):
     aggregate_at: int
     update_at: datetime
     wl_chara_icon_path: str | None = None
+    layout: str | None = None
+    profile: RankPlayerProfile | None = None
 
     @field_validator("update_at", mode="before")
     @classmethod
@@ -409,6 +450,12 @@ class PlayerTraceRequest(TimeZoneRequest):
         参考档线的最新点（可选）
     compare_rank_line_score : int | None
         在图表中绘制水平参考线的分数（可选）
+    layout : str | None
+        版式：``rich`` 在图表上方绘制被追踪玩家的排行榜横条；缺省或其他值为经典版式
+    profile : RankPlayerProfile | None
+        ``ranks`` 对应玩家的展示资料（rich 版式使用）
+    profile2 : RankPlayerProfile | None
+        ``ranks2`` 对应玩家的展示资料（rich 版式使用）
     """
 
     event_id: int
@@ -420,6 +467,9 @@ class PlayerTraceRequest(TimeZoneRequest):
     compare_rank_trace: list[RankInfo] | None = None
     compare_rank_latest: RankInfo | None = None
     compare_rank_line_score: int | None = None
+    layout: str | None = None
+    profile: RankPlayerProfile | None = None
+    profile2: RankPlayerProfile | None = None
 
     def model_post_init(self, __context, /) -> None:
         super().model_post_init(__context)

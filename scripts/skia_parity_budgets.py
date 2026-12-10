@@ -7,6 +7,10 @@ MySekai views — shop, bulk harvest, blueprint term — from ``out/parity-sweep
 
 The MySekai resource / map / door-upgrade rows were re-derived from ``out/parity-sweep-mysekai-ui``
 after the 2026-09 MySekai UI refresh (marker collision leaders on the maps, chip-heavy gate table).
+The ``sk_*_rich`` rows (``layout=rich``: the query and check-room pages from ``out/parity-sweep-sk-rich``,
+the check-water-meter and player-trace pages from ``out/parity-sweep-sk-rich2``) were measured on a
+development machine whose masterdata snapshot lacks the fixture events (stand-in events were used):
+re-derive them from the canonical fixtures before relying on them as a release gate.
 * p99: ``min(255, accepted_p99 * 1.05 + 2)``
 
 Values are rounded upward (mean to 0.001, p99 to 0.1). Custom-profile variants
@@ -87,11 +91,16 @@ PARITY_BUDGETS: dict[str, tuple[float, float]] = {
     "sk_query": (13.756, 223.6),
     "sk_check_room": (10.449, 178.4),
     "sk_check_room_multi": (16.769, 235.1),
+    "sk_query_rich": (4.259, 78.7),
+    "sk_check_room_rich": (4.603, 88.1),
+    "sk_check_room_multi_rich": (4.188, 81.8),
     "sk_csb": (8.820, 181.6),
     "sk_csb_large": (14.853, 244.6),
+    "sk_csb_rich": (6.994, 156.4),
     "sk_speed": (4.090, 76.6),
     "sk_speed_daily": (4.131, 77.7),
     "sk_player_trace": (0.693, 7.3),
+    "sk_player_trace_rich": (1.360, 19.9),
     "sk_rank_trace": (0.703, 7.3),
     "sk_winrate": (5.942, 107.0),
     "stamp_list": (6.555, 130.1),
