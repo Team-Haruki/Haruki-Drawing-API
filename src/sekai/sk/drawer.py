@@ -66,6 +66,15 @@ from .model import (
     TeamInfo,  # noqa: F401 - used in type annotations via Request classes
     WinRateRequest,
 )
+from .rich import (
+    build_rich_cf_canvas,
+    build_rich_sk_canvas,
+    draw_csb_player_panel,
+    draw_player_trace_rows,
+    is_rich_layout,
+    load_player_trace_rows,
+    load_profile_assets,
+)
 from .trace_spec import (
     build_player_trace_spec,
     build_rank_trace_spec,
@@ -154,6 +163,8 @@ async def _build_sk_canvas(rqd: SKRequest) -> Canvas:
 
     展示特定排名的分数、RT、时速以及前后排名的分差
     """
+    if is_rich_layout(rqd):
+        return await build_rich_sk_canvas(rqd)
     eid = rqd.id
     title = rqd.name
     event_end = datetime_from_millis(rqd.aggregate_at + 1000, rqd.timezone)
@@ -240,6 +251,8 @@ async def _build_cf_canvas(rqd: CFRequest) -> Canvas:
 
     展示特定玩家的实时排名、分数、时速、周回数等详细数据
     """
+    if is_rich_layout(rqd):
+        return await build_rich_cf_canvas(rqd)
     event_end = datetime_from_millis(rqd.aggregate_at + 1000, rqd.timezone)
     now = request_now(rqd.timezone)
     wl_chara_img = None
@@ -316,6 +329,9 @@ async def _build_csb_canvas(rqd: CSBRequest) -> tuple[Canvas, float]:
     )
     update_text = get_readable_datetime(rqd.update_at, show_original_time=False, use_en_unit=False)
     update_line = ((f"数据更新于：{update_text}", TextStyle(font=DEFAULT_FONT, size=16, color=BLACK)),)
+    rich_layout = is_rich_layout(rqd)
+    player_assets = await load_profile_assets(getattr(rqd, "profile", None)) if rich_layout else None
+    stops = [right.time - left.time for left, right in _csb_stop_intervals(stop_segments)]
 
     with Canvas(bg=SEKAI_BLUE_BG).set_padding(BG_PADDING) as canvas:
         with VSplit().set_content_align("lt").set_item_align("lt").set_sep(8).set_item_bg(roundrect_bg(alpha=80)):
@@ -331,6 +347,14 @@ async def _build_csb_canvas(rqd: CSBRequest) -> tuple[Canvas, float]:
                 extra_lines=update_line,
                 request=rqd,
             )
+            if rich_layout:
+                await draw_csb_player_panel(
+                    latest_rank,
+                    player_assets,
+                    rounds=sum(sum(day) for day in playcounts),
+                    stop_count=len(stops),
+                    stop_total=get_readable_timedelta(sum(stops, timedelta())) if stops else None,
+                )
             _draw_csb_heatmap(
                 latest_rank,
                 latest_name,
@@ -458,8 +482,17 @@ async def _build_player_trace_canvas(rqd: PlayerTraceRequest) -> Canvas:
 
     from .trace_widget import TracePlotBox
 
+    # layout=rich: the traced players as ranking rows above the chart, as wide as the chart
+    player_rows = await load_player_trace_rows(rqd) if is_rich_layout(rqd) else []
+    plot_w = TracePlotBox(spec)._get_self_size()[0] if player_rows else 0
+
     with Canvas(bg=SEKAI_BLUE_BG).set_padding(BG_PADDING) as canvas:
-        TracePlotBox(spec).set_bg(roundrect_bg(fill=(255, 255, 255, 200)))
+        if player_rows:
+            with VSplit().set_content_align("lt").set_item_align("lt").set_sep(12):
+                await draw_player_trace_rows(player_rows, plot_w)
+                TracePlotBox(spec).set_bg(roundrect_bg(fill=(255, 255, 255, 200)))
+        else:
+            TracePlotBox(spec).set_bg(roundrect_bg(fill=(255, 255, 255, 200)))
         if wl_chara_icon is not None:
             with (
                 VSplit()
@@ -680,6 +713,15 @@ def _draw_csb_heat_cell(playcount: int, rankcount: int, stopped: bool) -> None:
     ).set_content_align("c").set_size((30, 30)).set_offset((0, -2))
 
 
+def _csb_stop_intervals(stop_segments: list[tuple[RankInfo, RankInfo]]) -> list[tuple[RankInfo, RankInfo]]:
+    """The segments long enough to count as parking (``SK_CSB_STOP_THRESHOLD``)."""
+    return [
+        (left, right)
+        for left, right in stop_segments
+        if left != right and right.time - left.time >= SK_CSB_STOP_THRESHOLD
+    ]
+
+
 def _build_csb_stop_texts(
     latest_rank: RankInfo,
     latest_name: str,
@@ -690,10 +732,8 @@ def _build_csb_stop_texts(
     style2: TextStyle,
 ) -> list[StyledText]:
     stop_texts: list[StyledText] = [(f"T{latest_rank.rank}“{latest_name}”的停车区间", style1)]
-    for left_rank, right_rank in stop_segments:
+    for left_rank, right_rank in _csb_stop_intervals(stop_segments):
         duration = right_rank.time - left_rank.time
-        if left_rank == right_rank or duration < SK_CSB_STOP_THRESHOLD:
-            continue
         _mark_csb_stop_hours(stop_hours, start_date, left_rank.time, right_rank.time)
         start_text = left_rank.time.strftime("%m-%d %H:%M")
         end_text = right_rank.time.strftime("%m-%d %H:%M")

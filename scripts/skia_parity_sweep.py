@@ -415,11 +415,17 @@ CASES: tuple[Case, ...] = (
     _case("sk_query", "sk", "sk", "SKRequest"),
     _case("sk_check_room", "sk", "cf", "CFRequest"),
     _case("sk_check_room_multi", "sk", "cf", "CFRequest"),
+    # layout=rich: ranking rows with leader thumbnail, honor plates and the horizontal player frame
+    _case("sk_query_rich", "sk", "sk", "SKRequest"),
+    _case("sk_check_room_rich", "sk", "cf", "CFRequest"),
+    _case("sk_check_room_multi_rich", "sk", "cf", "CFRequest"),
     _case("sk_csb", "sk", "csb", "CSBRequest"),
     _case("sk_csb_large", "sk", "csb", "CSBRequest"),
+    _case("sk_csb_rich", "sk", "csb", "CSBRequest"),
     _case("sk_speed", "sk", "sks", "SpeedRequest"),
     _case("sk_speed_daily", "sk", "sks", "SpeedRequest"),
     _case("sk_player_trace", "sk", "player_trace", "PlayerTraceRequest"),
+    _case("sk_player_trace_rich", "sk", "player_trace", "PlayerTraceRequest"),
     _case("sk_rank_trace", "sk", "rank_trace", "RankTraceRequest"),
     _case("sk_winrate", "sk", "winrate_predict", "WinRateRequest"),
     # ---- stamp ----
