@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 
 from src.core.image_payload import EncodedImagePayload
 from src.sekai.base.draw import BG_PADDING, SEKAI_BLUE_BG, add_request_watermark, roundrect_bg
+from src.sekai.base.font_metrics import get_layout_font
 from src.sekai.base.paint_types import Color
 from src.sekai.base.plot import (
     Canvas,
@@ -22,7 +23,7 @@ from src.sekai.base.plot import (
     TextStyle,
     VSplit,
 )
-from src.sekai.base.text_layout import ink_centered_text_offset_y
+from src.sekai.base.text_layout import get_text_size, ink_centered_text_offset_y
 from src.sekai.base.timezone import datetime_from_millis, region_tag
 from src.sekai.base.utils import EncodedImageRef, ImageSource, get_asset_image_ref, get_encoded_image_ref, run_in_pool
 from src.sekai.mysekai.model import MysekaiHousingCompetitionEntry, MysekaiHousingCompetitionRequest
@@ -54,6 +55,24 @@ COUNT_STYLE = TextStyle(font=DEFAULT_HEAVY_FONT, size=30, color=INK)
 CHIP_STYLE = TextStyle(font=DEFAULT_BOLD_FONT, size=13, color=(255, 255, 255, 255))
 RANK_STYLE = TextStyle(font=DEFAULT_HEAVY_FONT, size=20, color=(255, 255, 255, 255))
 
+HEADER_TEXT_WIDTH = CARD_INNER_WIDTH - HEADER_BANNER_SIZE[0] - 12
+TITLE_MIN_SIZE = 20
+COUNT_BLOCK_WIDTH = 170
+RANK_CHIP_WIDTH = 64
+ENTRY_TEXT_WIDTH = CARD_INNER_WIDTH - RANK_CHIP_WIDTH - COUNT_BLOCK_WIDTH - 2 * 10
+COUNT_ACCENT: Color = (214, 72, 132, 255)
+
+
+def _fit_title(text: str, width: int) -> TextBox:
+    """The title on one line: the font steps down until it fits; a title still too long at the
+    smallest size wraps to two lines there."""
+    style = TITLE_STYLE
+    while style.size > TITLE_MIN_SIZE and get_text_size(get_layout_font(style.font, style.size), text)[0] > width - 4:
+        style = style.replace(size=style.size - 1)
+    fits = get_text_size(get_layout_font(style.font, style.size), text)[0] <= width - 4
+    box = TextBox(text, style, line_count=1 if fits else 2, overflow="shrink")
+    return box.set_w(width)
+
 
 def _chip(text: str, fill: Color, *, style: TextStyle = CHIP_STYLE, radius: int = 9, padding=(8, 3)) -> TextBox:
     offset_y = ink_centered_text_offset_y(style.font, style.size, text, style.size)
@@ -84,15 +103,19 @@ async def _build_mysekai_housing_competition_canvas(rqd: MysekaiHousingCompetiti
                     with RoundClipFrame(10).set_size(HEADER_BANNER_SIZE).set_content_align("c"):
                         ImageBox(banner, size=HEADER_BANNER_SIZE, image_size_mode="fill")
                     with VSplit().set_sep(6).set_content_align("lt").set_item_align("lt"):
-                        TextBox(rqd.name, TITLE_STYLE, line_count=2, overflow="shrink").set_w(420)
+                        _fit_title(rqd.name, HEADER_TEXT_WIDTH)
                         with HSplit().set_sep(6).set_content_align("l").set_item_align("c"):
                             _chip(region_tag(rqd.region, rqd.region_label, rqd.competition_id), CHIP_SLATE)
                             _chip(f"统计 {rqd.unique_count} 个投稿", CHIP_BLUE)
+                            if entries:
+                                _chip(f"前 {len(entries)} 名", ACCENT)
                             if rqd.sampled_at:
                                 sampled = datetime_from_millis(rqd.sampled_at, rqd.timezone)
                                 TextBox(f"采样 {sampled.strftime('%m-%d %H:%M')}", CAPTION_STYLE)
                         if rqd.description:
-                            TextBox(rqd.description, SUBTITLE_STYLE, line_count=2, overflow="shrink").set_w(420)
+                            TextBox(rqd.description, CAPTION_STYLE, line_count=2, overflow="shrink").set_w(
+                                HEADER_TEXT_WIDTH
+                            )
 
             if not entries:
                 with VSplit().set_w(CARD_WIDTH).set_padding(18).set_bg(roundrect_bg(alpha=80)):
@@ -143,19 +166,22 @@ def _entry_block(entry: MysekaiHousingCompetitionEntry, image: ImageSource) -> N
         .set_content_align("lt")
         .set_item_align("lt")
     ):
+        # rank and author at the left, the like count as the card's headline figure at the right
         with HSplit().set_sep(10).set_content_align("l").set_item_align("c"):
-            _chip(f"#{entry.rank}", rank_chip_fill(entry.rank), style=RANK_STYLE, radius=12, padding=(10, 4))
+            _chip(f"#{entry.rank}", rank_chip_fill(entry.rank), style=RANK_STYLE, radius=12, padding=(10, 4)).set_w(
+                RANK_CHIP_WIDTH
+            ).set_content_align("c")
             with VSplit().set_sep(2).set_content_align("lt").set_item_align("lt"):
-                TextBox(_owner_line(entry), OWNER_STYLE, overflow="shrink").set_w(CARD_INNER_WIDTH - 90)
-                TextBox(_work_line(entry), WORK_STYLE, line_count=2, overflow="shrink").set_w(CARD_INNER_WIDTH - 90)
+                TextBox(_owner_line(entry), OWNER_STYLE, overflow="shrink").set_w(ENTRY_TEXT_WIDTH)
+                TextBox(_work_line(entry), WORK_STYLE, overflow="shrink").set_w(ENTRY_TEXT_WIDTH)
+            with VSplit().set_w(COUNT_BLOCK_WIDTH).set_sep(0).set_content_align("rt").set_item_align("r"):
+                TextBox("点赞数", CAPTION_STYLE)
+                TextBox(f"{entry.review_count:,}", COUNT_STYLE.replace(color=COUNT_ACCENT))
         with RoundClipFrame(12).set_size(THUMBNAIL_SIZE).set_content_align("c"):
             ImageBox(image, size=THUMBNAIL_SIZE, image_size_mode="fill")
-        with HSplit().set_sep(10).set_content_align("l").set_item_align("c"):
-            with Frame().set_size((6, 30)).set_bg(RoundRectBg(ACCENT, 3, blur_glass=False)):
-                Spacer(w=6, h=30)
-            TextBox("点赞数", CAPTION_STYLE)
-            TextBox(f"{entry.review_count:,}", COUNT_STYLE)
-            TextBox(f"排名 {entry.rank}", SUBTITLE_STYLE)
+        with HSplit().set_sep(8).set_content_align("l").set_item_align("c"):
+            with Frame().set_size((6, 22)).set_bg(RoundRectBg(ACCENT, 3, blur_glass=False)):
+                Spacer(w=6, h=22)
             _chip(_neighbor_text("上一名", entry.previous_review_count, entry.previous_delta, "还差"), CHIP_SLATE)
             _chip(_neighbor_text("下一名", entry.next_review_count, entry.next_delta, "领先"), CHIP_GREEN)
         if entry.word:

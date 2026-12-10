@@ -7,6 +7,12 @@ MySekai views — shop, bulk harvest, blueprint term — from ``out/parity-sweep
 
 The MySekai resource / map / door-upgrade rows were re-derived from ``out/parity-sweep-mysekai-ui``
 after the 2026-09 MySekai UI refresh (marker collision leaders on the maps, chip-heavy gate table).
+The resource row was re-derived again from ``out/parity-sweep-msa-redesign`` after the 2026-11 redesign
+(two-column site cards: the same content on two thirds of the height, so text and icon edges are a
+larger share of the page; accepted mean=2.657/p99=52). The map rows still fit their 2026-09 budgets.
+The shop row was re-derived from ``out/parity-sweep-mysekai-redesign`` after the 2026-12 pass over the
+remaining MySekai views (shop tiles lost a text row, so the same content sits on a shorter page;
+accepted mean=2.591/p99=63). Every other MySekai row still fits its earlier budget.
 The ``sk_*_rich`` rows (``layout=rich``: the query and check-room pages from ``out/parity-sweep-sk-rich``,
 the check-water-meter and player-trace pages from ``out/parity-sweep-sk-rich2``) were measured on a
 development machine whose masterdata snapshot lacks the fixture events (stand-in events were used):
@@ -59,7 +65,7 @@ PARITY_BUDGETS: dict[str, tuple[float, float]] = {
     "music_progress": (2.870, 44.0),
     "music_rewards_detail": (2.874, 46.1),
     "music_rewards_basic": (5.505, 128.0),
-    "mysekai_resource": (2.680, 38.8),
+    "mysekai_resource": (3.156, 56.6),
     "mysekai_map": (1.822, 23.0),
     "mysekai_map_multi": (1.986, 29.3),
     "mysekai_fixture_list": (5.677, 116.5),
@@ -70,7 +76,7 @@ PARITY_BUDGETS: dict[str, tuple[float, float]] = {
     "mysekai_housing_competition": (1.912, 40.9),
     # Full 58-recipe, blueprint and diamond fixtures: maximum accepted mean=1.052 / p99=9.
     "mysekai_convert_recipes": (1.310, 11.5),
-    "mysekai_shop": (2.709, 51.4),
+    "mysekai_shop": (3.080, 68.2),
     "mysekai_bulk_harvest": (3.480, 74.5),
     "mysekai_blueprint_term": (3.653, 94.4),
     "profile": (2.514, 32.5),
