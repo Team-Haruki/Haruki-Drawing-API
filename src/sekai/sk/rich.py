@@ -12,11 +12,14 @@ drawer keeps the classic one for every other value.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 import logging
+import math
 
 from src.sekai.base.draw import BG_PADDING, SEKAI_BLUE_BG, add_request_watermark, roundrect_bg
+from src.sekai.base.font_metrics import get_layout_font
 from src.sekai.base.paint_types import Color
 from src.sekai.base.plot import (
     Canvas,
@@ -32,7 +35,7 @@ from src.sekai.base.plot import (
     VSplit,
     Widget,
 )
-from src.sekai.base.text_layout import ink_centered_text_offset_y
+from src.sekai.base.text_layout import get_text_size, ink_centered_text_offset_y
 from src.sekai.base.timezone import datetime_from_millis, request_now
 from src.sekai.base.utils import ImageSource, get_asset_image_ref, get_readable_datetime, truncate
 from src.sekai.honor.drawer import build_full_honor_cache_key, build_honor_badge_canvas_from_request
@@ -51,9 +54,12 @@ INNER_W = PAGE_W - 2 * PANEL_PAD
 ROW_H = 92
 ROW_PAD_X = 14
 ROW_SEP = 12
+# the narrowest rank and score columns; a page widens them to its widest rank and score
 RANK_W = 60
+RANK_CHIP_PAD = (6, 4)
 AVATAR = 64
 SCORE_W = 156
+TEXT_PAD_X = 2  # TextBox's default horizontal padding
 HONOR_H = 30
 HONOR_SEP = 4
 HONOR_LIMIT = 3
@@ -145,6 +151,38 @@ def _rank_text(rank: int) -> str:
     return f"{rank:,}"
 
 
+@dataclass(frozen=True, slots=True)
+class _RowColumns:
+    """The rank and score column widths the rows of one page share."""
+
+    rank_w: int = RANK_W
+    score_w: int = SCORE_W
+
+
+def _text_w(style: TextStyle, text: str) -> int:
+    return math.ceil(get_text_size(get_layout_font(style.font, style.size), text)[0])
+
+
+def _row_score_text(rank: RankInfo) -> str:
+    return score_text(rank.score) if rank.score is not None else "-"
+
+
+def _row_columns(ranks: Iterable[RankInfo]) -> _RowColumns:
+    """Columns wide enough for every rank, score and time caption the rows will show.
+
+    The rank chip and the score column have fixed widths so a page's rows line up; a 1 亿+ score or a
+    4-digit rank does not fit the narrowest ones, and an overflowing score fails the whole render."""
+    rank_w, score_w = RANK_W, SCORE_W
+    for rank in ranks:
+        rank_w = max(rank_w, _text_w(RANK_STYLE, _rank_text(rank.rank)) + 2 * RANK_CHIP_PAD[0])
+        score_w = max(
+            score_w,
+            _text_w(SCORE_STYLE, _row_score_text(rank)) + 2 * TEXT_PAD_X,
+            _text_w(CAPTION_STYLE, _relative_time(rank.time)) + 2 * TEXT_PAD_X,
+        )
+    return _RowColumns(rank_w, score_w)
+
+
 def _relative_time(value: datetime | None) -> str:
     if value is None:
         return "-"
@@ -172,16 +210,19 @@ async def _player_row(
     width: int,
     caption: str | None = None,
     accent: Color | None = None,
+    columns: _RowColumns | None = None,
 ) -> Widget:
     """One player as a ranking-list row; returns the widget that sits in the parent (the frame wrapper when framed).
 
-    ``accent`` adds a colour bar before the rank, for pages that key players by colour (a trace chart)."""
+    ``accent`` adds a colour bar before the rank, for pages that key players by colour (a trace chart).
+    ``columns`` are the page's shared column widths; without it the row sizes them for itself."""
+    columns = columns or _row_columns([rank])
     has_avatar = assets.avatar is not None
     text_w = (
         width
         - 2 * ROW_PAD_X
-        - RANK_W
-        - SCORE_W
+        - columns.rank_w
+        - columns.score_w
         - (AVATAR + ROW_SEP if has_avatar else 0)
         - (ACCENT_W + ROW_SEP if accent is not None else 0)
         - 2 * ROW_SEP
@@ -199,8 +240,12 @@ async def _player_row(
         if accent is not None:
             Spacer(w=ACCENT_W, h=ROW_H - 36).set_bg(RoundRectBg(accent, 3, blur_glass=False))
         _chip(
-            _rank_text(rank.rank), RANK_FILLS.get(rank.rank, CHIP_SLATE), style=RANK_STYLE, radius=12, padding=(6, 4)
-        ).set_w(RANK_W).set_content_align("c")
+            _rank_text(rank.rank),
+            RANK_FILLS.get(rank.rank, CHIP_SLATE),
+            style=RANK_STYLE,
+            radius=12,
+            padding=RANK_CHIP_PAD,
+        ).set_w(columns.rank_w).set_content_align("c")
         if has_avatar:
             with RoundClipFrame(12).set_size((AVATAR, AVATAR)).set_content_align("c"):
                 ImageBox(assets.avatar, size=(AVATAR, AVATAR), image_size_mode="fill")
@@ -217,8 +262,8 @@ async def _player_row(
                             require_asset_backed=True,
                             skip_on_error=True,
                         )
-        with VSplit().set_w(SCORE_W).set_content_align("r").set_item_align("r").set_sep(2):
-            TextBox(score_text(rank.score) if rank.score is not None else "-", SCORE_STYLE)
+        with VSplit().set_w(columns.score_w).set_content_align("r").set_item_align("r").set_sep(2):
+            TextBox(_row_score_text(rank), SCORE_STYLE)
             if caption:
                 TextBox(caption, CAPTION_STYLE)
     if assets.frame_paths is not None:
@@ -332,9 +377,12 @@ async def build_rich_sk_canvas(rqd: SKRequest) -> Canvas:
                 event_end <= now,
                 icon,
             )
+            columns = _row_columns(ranks)
             with _panel(ROW_GAP):
                 for rank, row_assets in zip(ranks, assets, strict=True):
-                    await _player_row(rank, row_assets, width=INNER_W, caption=_relative_time(rank.time))
+                    await _player_row(
+                        rank, row_assets, width=INNER_W, caption=_relative_time(rank.time), columns=columns
+                    )
                 if len(ranks) == 1:
                     _neighbours(ranks[0], rqd.prev_ranks, rqd.next_ranks, INNER_W)
     add_request_watermark(canvas, rqd)
@@ -363,9 +411,12 @@ async def build_rich_cf_canvas(rqd: CFRequest) -> Canvas:
                 event_end <= now,
                 icon,
             )
+            columns = _row_columns(ranks)
             for rank, row_assets in zip(ranks, assets, strict=True):
                 with _panel(ROW_GAP if row_assets.frame_paths is not None else 10):
-                    await _player_row(rank, row_assets, width=INNER_W, caption=_relative_time(rank.time))
+                    await _player_row(
+                        rank, row_assets, width=INNER_W, caption=_relative_time(rank.time), columns=columns
+                    )
                     if single:
                         _neighbours(rank, rqd.prev_rank, rqd.next_rank, INNER_W)
                     _check_room_metrics(rank, INNER_W, cols=3)
@@ -415,8 +466,14 @@ async def load_player_trace_rows(rqd) -> list[tuple[RankInfo, _RowAssets, Color]
 
 async def draw_player_trace_rows(rows: list[tuple[RankInfo, _RowAssets, Color]], width: int) -> None:
     """The traced players as ranking rows above the chart, each marked with its line's colour."""
+    columns = _row_columns(latest for latest, _, _ in rows)
     with _panel(ROW_GAP, width=width):
         for latest, assets, accent in rows:
             await _player_row(
-                latest, assets, width=width - 2 * PANEL_PAD, caption=_relative_time(latest.time), accent=accent
+                latest,
+                assets,
+                width=width - 2 * PANEL_PAD,
+                caption=_relative_time(latest.time),
+                accent=accent,
+                columns=columns,
             )
