@@ -20,6 +20,7 @@ import math
 
 from src.sekai.base.draw import BG_PADDING, SEKAI_BLUE_BG, add_request_watermark, roundrect_bg
 from src.sekai.base.font_metrics import get_layout_font
+from src.sekai.base.image_source import MissingImageRef
 from src.sekai.base.paint_types import Color
 from src.sekai.base.plot import (
     Canvas,
@@ -148,11 +149,16 @@ async def _load_leader(profile) -> CardFullThumbnailLayers | ImageSource | None:
     leader_card = getattr(profile, "leader_card", None)
     if leader_card is not None:
         try:
-            return await get_card_full_thumbnail_layers(leader_card)
+            layers = await get_card_full_thumbnail_layers(leader_card)
         except Exception as exc:
             if not profile.leader_image_path:
                 raise
             logger.warning("draw the bare leader card art, the composed thumbnail failed: %s", exc)
+        else:
+            # a missing card art loads as a placeholder rather than raising
+            if not isinstance(layers.base, MissingImageRef) or not profile.leader_image_path:
+                return layers
+            logger.warning("draw the bare leader card art, the composed thumbnail has no card art")
     if profile.leader_image_path:
         return await get_asset_image_ref(ASSETS_BASE_DIR, profile.leader_image_path)
     return None

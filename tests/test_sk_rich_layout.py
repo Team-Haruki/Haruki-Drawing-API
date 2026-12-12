@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from PIL import Image
 import pytest
 
+from src.sekai.base.image_source import MissingImageRef
 from src.sekai.base.plot import Canvas, CanvasImageBox, Frame, ImageBox, TextBox
 from src.sekai.profile.drawer import CardFullThumbnailBox, CardFullThumbnailLayers
 from src.sekai.profile.model import CardFullThumbnailRequest
@@ -159,7 +160,8 @@ def test_rich_row_draws_the_composed_leader_card_and_falls_back_to_the_bare_art(
     async def fake_layers(card):
         if card.card_id == 2:
             raise FileNotFoundError("missing card asset")
-        return CardFullThumbnailLayers(rqd=card, base=DUMMY_IMAGE, rare=DUMMY_IMAGE)
+        base = MissingImageRef() if card.card_id == 3 else DUMMY_IMAGE  # a missing art loads as a placeholder
+        return CardFullThumbnailLayers(rqd=card, base=base, rare=DUMMY_IMAGE)
 
     monkeypatch.setattr(rich, "get_card_full_thumbnail_layers", fake_layers)
     request = _request(
@@ -171,6 +173,8 @@ def test_rich_row_draws_the_composed_leader_card_and_falls_back_to_the_bare_art(
             _rank(2, name="Broken", profile=_profile(leader_card=_leader_card(2))),
             _rank(3, name="Bare", profile=_profile()),
             _rank(4, name="None", profile=_profile(leader=None, leader_card=_leader_card(2))),
+            _rank(5, name="NoArt", profile=_profile(leader_card=_leader_card(3))),
+            _rank(6, name="Placeholder", profile=_profile(leader=None, leader_card=_leader_card(3))),
         ],
         prev_ranks=None,
         next_ranks=None,
@@ -179,10 +183,11 @@ def test_rich_row_draws_the_composed_leader_card_and_falls_back_to_the_bare_art(
     canvas = asyncio.run(drawer._build_sk_canvas(request))
     canvas._get_self_size()
     thumbs = [item for item in _walk(canvas) if isinstance(item, CardFullThumbnailBox)]
-    assert [box.layers.rqd.card_id for box in thumbs] == [1]
+    # the placeholder stays only when there is no bare art to draw instead
+    assert [box.layers.rqd.card_id for box in thumbs] == [1, 3]
     assert thumbs[0]._get_self_size() == (rich.AVATAR, rich.AVATAR)
     bare = [item for item in _walk(canvas) if type(item) is ImageBox and item.image is DUMMY_IMAGE]
-    assert len(bare) == 2  # the failed composition and the profile that sent only the art
+    assert len(bare) == 3  # the failed composition, the missing card art, and the art-only profile
 
 
 @pytest.mark.parametrize("builder", ["query", "check_room"])
