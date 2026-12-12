@@ -20,6 +20,7 @@ import math
 
 from src.sekai.base.draw import BG_PADDING, SEKAI_BLUE_BG, add_request_watermark, roundrect_bg
 from src.sekai.base.font_metrics import get_layout_font
+from src.sekai.base.image_source import MissingImageRef
 from src.sekai.base.paint_types import Color
 from src.sekai.base.plot import (
     Canvas,
@@ -39,7 +40,12 @@ from src.sekai.base.text_layout import get_text_size, ink_centered_text_offset_y
 from src.sekai.base.timezone import datetime_from_millis, request_now
 from src.sekai.base.utils import ImageSource, get_asset_image_ref, get_readable_datetime, truncate
 from src.sekai.honor.drawer import build_full_honor_cache_key, build_honor_badge_canvas_from_request
-from src.sekai.profile.drawer import wrap_with_player_frame
+from src.sekai.profile.drawer import (
+    CardFullThumbnailBox,
+    CardFullThumbnailLayers,
+    get_card_full_thumbnail_layers,
+    wrap_with_player_frame,
+)
 from src.settings import ASSETS_BASE_DIR, DEFAULT_BOLD_FONT, DEFAULT_FONT, DEFAULT_HEAVY_FONT
 
 from .model import SK_LAYOUT_RICH, CFRequest, RankInfo, SKRequest
@@ -99,7 +105,7 @@ def is_rich_layout(rqd) -> bool:
 class _RowAssets:
     """What a player's row draws besides text; every part is optional."""
 
-    avatar: ImageSource | None = None
+    avatar: CardFullThumbnailLayers | ImageSource | None = None  # composed card thumbnail, else the bare card art
     honors: list[tuple[Canvas, str]] = field(default_factory=list)  # (badge canvas, fragment cache key)
     frame_paths: object | None = None
 
@@ -114,16 +120,16 @@ async def load_profile_assets(profile) -> _RowAssets:
         return _RowAssets()
     assets = _RowAssets(frame_paths=profile.frame_paths)
     honors = profile.honors[:HONOR_LIMIT]
-    avatar_task = get_asset_image_ref(ASSETS_BASE_DIR, profile.leader_image_path) if profile.leader_image_path else None
     results = await asyncio.gather(
-        *([avatar_task] if avatar_task is not None else []),
+        _load_leader(profile),
         *[build_honor_badge_canvas_from_request(honor) for honor in honors],
         return_exceptions=True,
     )
-    if avatar_task is not None:
-        avatar, results = results[0], results[1:]
-        if not isinstance(avatar, Exception):
-            assets.avatar = avatar
+    avatar, results = results[0], results[1:]
+    if isinstance(avatar, Exception):
+        logger.warning("skip broken leader card asset in sk row: %s", avatar)
+    else:
+        assets.avatar = avatar
     for honor, canvas in zip(honors, results, strict=True):
         # a broken honor asset drops that plate, not the row
         if isinstance(canvas, Exception) or canvas is None:
@@ -135,6 +141,27 @@ async def load_profile_assets(profile) -> _RowAssets:
         except Exception as exc:
             logger.warning("skip honor with an invalid composed-cache key: %s", exc)
     return assets
+
+
+async def _load_leader(profile) -> CardFullThumbnailLayers | ImageSource | None:
+    """The leader card as the card list draws it (frame, attribute, stars, level); the bare card art
+    when the caller sent only that."""
+    leader_card = getattr(profile, "leader_card", None)
+    if leader_card is not None:
+        try:
+            layers = await get_card_full_thumbnail_layers(leader_card)
+        except Exception as exc:
+            if not profile.leader_image_path:
+                raise
+            logger.warning("draw the bare leader card art, the composed thumbnail failed: %s", exc)
+        else:
+            # a missing card art loads as a placeholder rather than raising
+            if not isinstance(layers.base, MissingImageRef) or not profile.leader_image_path:
+                return layers
+            logger.warning("draw the bare leader card art, the composed thumbnail has no card art")
+    if profile.leader_image_path:
+        return await get_asset_image_ref(ASSETS_BASE_DIR, profile.leader_image_path)
+    return None
 
 
 def _chip(text: str, fill: Color, *, style: TextStyle = CHIP_STYLE, radius: int = 9, padding=(8, 3)) -> TextBox:
@@ -246,7 +273,9 @@ async def _player_row(
             radius=12,
             padding=RANK_CHIP_PAD,
         ).set_w(columns.rank_w).set_content_align("c")
-        if has_avatar:
+        if isinstance(assets.avatar, CardFullThumbnailLayers):
+            CardFullThumbnailBox(assets.avatar, size=(AVATAR, AVATAR), image_size_mode="fill")
+        elif has_avatar:
             with RoundClipFrame(12).set_size((AVATAR, AVATAR)).set_content_align("c"):
                 ImageBox(assets.avatar, size=(AVATAR, AVATAR), image_size_mode="fill")
         with VSplit().set_w(text_w).set_content_align("l").set_item_align("l").set_sep(6):
