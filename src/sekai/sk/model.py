@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from src.sekai.base.timezone import TimeZoneRequest, localize_datetime, parse_datetime_utc
 from src.sekai.honor.model import HonorRequest
-from src.sekai.profile.model import PlayerFramePaths
+from src.sekai.profile.model import CardFullThumbnailRequest, PlayerFramePaths
 
 # ``layout`` of the player-centred pages (query, check room). The raw key decides; an absent or
 # unknown value draws the classic text layout, so a caller that never sends it renders as before.
@@ -20,7 +20,9 @@ class RankPlayerProfile(BaseModel):
     Attributes
     ----------
     leader_image_path : str | None
-        队长卡缩略图路径
+        队长卡缩略图路径（只有卡面；没有 leader_card 时使用）
+    leader_card : CardFullThumbnailRequest | None
+        队长卡完整缩略图（与卡牌一览同一结构：边框、属性、星级、等级、突破），优先于 leader_image_path
     honors : list[HonorRequest]
         称号牌（与个人资料页同一结构，最多绘制前 3 个）
     frame_paths : PlayerFramePaths | None
@@ -28,6 +30,7 @@ class RankPlayerProfile(BaseModel):
     """
 
     leader_image_path: str | None = None
+    leader_card: CardFullThumbnailRequest | None = None
     honors: list[HonorRequest] = Field(default_factory=list)
     frame_paths: PlayerFramePaths | None = None
 

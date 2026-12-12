@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from PIL import Image
 import pytest
 
-from src.sekai.base.plot import Canvas, CanvasImageBox, Frame, TextBox
+from src.sekai.base.plot import Canvas, CanvasImageBox, Frame, ImageBox, TextBox
+from src.sekai.profile.drawer import CardFullThumbnailBox, CardFullThumbnailLayers
+from src.sekai.profile.model import CardFullThumbnailRequest
 from src.sekai.sk import drawer, rich
 from src.sekai.sk.model import SK_LAYOUT_RICH, RankInfo, RankPlayerProfile, SKRequest
 
@@ -33,9 +35,10 @@ def _rank(rank: int, *, score: int | None = 100_000, name: str = "Player", **ove
     return SimpleNamespace(**values)
 
 
-def _profile(*, honors: int = 0, frame: bool = False, leader: str | None = "leader.png"):
+def _profile(*, honors: int = 0, frame: bool = False, leader: str | None = "leader.png", leader_card=None):
     return SimpleNamespace(
         leader_image_path=leader,
+        leader_card=leader_card,
         honors=[SimpleNamespace(name=f"honor-{index}") for index in range(honors)],
         frame_paths=SimpleNamespace(name="frame") if frame else None,
     )
@@ -135,6 +138,51 @@ def test_rich_query_draws_one_row_per_rank_with_optional_profile_parts(framed) -
     assert len(honors) == rich.HONOR_LIMIT + 1  # five sent, three drawn; plus the single one
     assert [paths.name for paths in framed] == ["frame"]
     assert not any("还差" in text or "领先" in text for text in texts)
+
+
+def _leader_card(card_id: int) -> CardFullThumbnailRequest:
+    return CardFullThumbnailRequest(
+        card_id=card_id,
+        card_thumbnail_path=f"thumb/{card_id}.png",
+        rare="rarity_4",
+        frame_img_path="frame_rarity_4.png",
+        attr_img_path="attr_cool.png",
+        rare_img_path="rare_star_after_training.png",
+        train_rank=5,
+        train_rank_img_path="train_rank_5.png",
+        level=60,
+        is_pcard=True,
+    )
+
+
+def test_rich_row_draws_the_composed_leader_card_and_falls_back_to_the_bare_art(framed, monkeypatch) -> None:
+    async def fake_layers(card):
+        if card.card_id == 2:
+            raise FileNotFoundError("missing card asset")
+        return CardFullThumbnailLayers(rqd=card, base=DUMMY_IMAGE, rare=DUMMY_IMAGE)
+
+    monkeypatch.setattr(rich, "get_card_full_thumbnail_layers", fake_layers)
+    request = _request(
+        id=42,
+        name="Event",
+        aggregate_at=NOW_MS + 86_400_000,
+        ranks=[
+            _rank(1, name="Composed", profile=_profile(leader_card=_leader_card(1))),
+            _rank(2, name="Broken", profile=_profile(leader_card=_leader_card(2))),
+            _rank(3, name="Bare", profile=_profile()),
+            _rank(4, name="None", profile=_profile(leader=None, leader_card=_leader_card(2))),
+        ],
+        prev_ranks=None,
+        next_ranks=None,
+        wl_chara_icon_path=None,
+    )
+    canvas = asyncio.run(drawer._build_sk_canvas(request))
+    canvas._get_self_size()
+    thumbs = [item for item in _walk(canvas) if isinstance(item, CardFullThumbnailBox)]
+    assert [box.layers.rqd.card_id for box in thumbs] == [1]
+    assert thumbs[0]._get_self_size() == (rich.AVATAR, rich.AVATAR)
+    bare = [item for item in _walk(canvas) if type(item) is ImageBox and item.image is DUMMY_IMAGE]
+    assert len(bare) == 2  # the failed composition and the profile that sent only the art
 
 
 @pytest.mark.parametrize("builder", ["query", "check_room"])
