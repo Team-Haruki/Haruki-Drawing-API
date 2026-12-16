@@ -164,7 +164,7 @@ jobs:
       contents: read
       packages: write
       pull-requests: read
-    uses: seiunx-dev/ci-templates/.github/workflows/docker.yml@v1
+    uses: seiunx-dev/ci-templates/.github/workflows/docker.yml@6c3ac56187866304ae7b17d388b33ef4e7248467
     with:
       defer-moving-tags: true # push :sha-* right away; :main moves after CI OK (docker-tags)
       artifact-name: renderer-wheel
@@ -172,6 +172,8 @@ jobs:
       version-build-arg: VERSION
       cache-backend: registry # tag-scoped gha caches were never reusable
       cache-mode: max
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
   workflows:
     name: Workflow lint
