@@ -92,6 +92,7 @@ RECOMMEND_ALG_NAMES = {
     "ga": "遗传算法",
     "dfs_ga": "DFS 预热遗传",
     "rl": "强化学习",
+    "xbb": "精确分支定界",
     "all": "全部算法",
 }
 _ALG_KEY_ALIASES = {"dfs-ga": "dfs_ga", "dga": "dfs_ga"}
