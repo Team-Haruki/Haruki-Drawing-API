@@ -70,6 +70,7 @@ def test_recommend_live_label(live_type: str | None, live_name: str | None, expe
 def test_algorithm_and_strategy_labels() -> None:
     assert recommend_algorithm_name("DGA") == "DFS 预热遗传"
     assert recommend_algorithm_name("dfs-ga") == "DFS 预热遗传"
+    assert recommend_algorithm_name("XBB") == "精确分支定界"
     assert recommend_algorithm_name("custom") == "custom"
     labelled = SimpleNamespace(labels={"deck.algorithm.sa": "SA", "deck.skill_order.max": "Best order"})
     assert recommend_algorithm_name("SA", labelled) == "SA"
