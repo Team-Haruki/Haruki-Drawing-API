@@ -238,12 +238,13 @@ def test_directory_without_inventory_is_verified_by_stat(tmp_path: Path) -> None
         mirror.close()
 
 
-def test_unresolvable_revision_falls_back_to_stat(tmp_path: Path) -> None:
+def test_unresolvable_revision_falls_back_to_stat(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """Cloud's revision differs from the bucket's pointers (Cloud lagging, or a stale region)."""
+    caplog.set_level("INFO", logger="src.assets.mirror")
     mirror, store = _make(tmp_path, _store(), local_fallback=False)
     try:
         _first_revision(tmp_path, mirror, store, {"jp": {JACKET_SHARD: _digest("a")}})
-        _publish(store, {"jp": {JACKET_SHARD: _digest("a")}, "cn": {CN_SHARD: _digest("c")}})
+        bucket = _publish(store, {"jp": {JACKET_SHARD: _digest("a")}, "cn": {CN_SHARD: _digest("c")}})
         assert _ensure(mirror, _digest("7")) is not None
         snap = mirror.stats_snapshot()
         assert (snap["carried_by_index"], snap["carried_by_stat"]) == (0, 1)
@@ -251,6 +252,11 @@ def test_unresolvable_revision_falls_back_to_stat(tmp_path: Path) -> None:
         assert not (tmp_path / "mirror" / _digest("7") / SIDECAR_NAME).exists()
     finally:
         mirror.close()
+    # The mismatch is no longer silent: it names both revisions and the regions the bucket has.
+    mismatches = [r.getMessage() for r in caplog.records if "revision_index_mismatch" in r.getMessage()]
+    assert mismatches == [
+        f"mirror.revision_index_mismatch version={_digest('7')} bucket_revision={bucket} bucket_regions=cn,jp"
+    ]
 
 
 # ---------------------------------------------------------------------- negative memo, safety, fallbacks

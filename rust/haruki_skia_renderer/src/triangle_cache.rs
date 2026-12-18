@@ -9,6 +9,11 @@
 //! assets that did repeat. Quantising the height would change the scatter and every page's
 //! pixels, so the tiles moved out instead: `HARUKI_SKIA_BACKGROUND_CACHE_MB` sizes this pool
 //! and zero disables it, leaving the asset pool to assets.
+//!
+//! The pool is OFF by default. In its own 64 MiB pool, the three production nodes made about
+//! 1,100 lookups in 17 hours (2026-12-17/18) and got 0 hits, while the pool sat full and churned
+//! (over 1,000 evictions per node). The palette follows the fractional hour, so a page has to
+//! repeat its exact size within minutes to hit. Set the variable to opt back in.
 
 use std::sync::{
     Arc, OnceLock,
@@ -25,7 +30,7 @@ use crate::{
 
 const MAX_KEY_BYTES: usize = 64 * 1024;
 const TILE_ROWS: i32 = 512;
-const DEFAULT_BACKGROUND_CACHE_MB: u64 = 64;
+const DEFAULT_BACKGROUND_CACHE_MB: u64 = 0;
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
 static BYPASSES: AtomicU64 = AtomicU64::new(0);
@@ -80,14 +85,12 @@ pub(crate) fn plan(
     height: f32,
     available_scene_bytes: usize,
 ) -> Option<Plan> {
-    let result = make_plan(
-        surface,
-        bg,
-        width,
-        height,
-        pool_config(),
-        available_scene_bytes,
-    );
+    let config = pool_config();
+    if config.max_bytes == 0 {
+        // A disabled pool is not a bypass: the counter would just track every page drawn.
+        return None;
+    }
+    let result = make_plan(surface, bg, width, height, config, available_scene_bytes);
     if result.is_none() {
         BYPASSES.fetch_add(1, Ordering::Relaxed);
     }

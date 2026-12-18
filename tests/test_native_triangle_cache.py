@@ -231,3 +231,34 @@ def test_generated_scatter_tracks_real_clock_and_hour_boundary():
     for value, rendered in results:
         native.clear_renderer_caches()
         assert render(value) == rendered
+
+
+def test_pool_is_disabled_by_default():
+    script = """
+import json
+import haruki_skia_renderer as native
+value=json.loads(input())
+images=[native.render_scene(json.dumps(value).encode(), {})['image_bytes'] for _ in range(2)]
+stats=native.renderer_cache_stats()
+keys=('background_cache_max_bytes','background_cache_hits','background_cache_misses','background_cache_bypasses','background_cache_entries')
+print(json.dumps({'same':images[0]==images[1],**{key:stats[key] for key in keys}}))
+"""
+    env = {key: value for key, value in os.environ.items() if key != "HARUKI_SKIA_BACKGROUND_CACHE_MB"}
+    result = subprocess.run(
+        [sys.executable, "-X", "gil=0", "-c", script],
+        input=json.dumps(scene()),
+        text=True,
+        capture_output=True,
+        env=env,
+        check=True,
+        timeout=60,
+    )
+    value = json.loads(result.stdout)
+    assert value == {
+        "same": True,
+        "background_cache_max_bytes": 0,
+        "background_cache_hits": 0,
+        "background_cache_misses": 0,
+        "background_cache_bypasses": 0,
+        "background_cache_entries": 0,
+    }
