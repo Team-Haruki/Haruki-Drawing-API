@@ -11,6 +11,8 @@ import hashlib
 import json
 from typing import Any
 
+from src.core.missing_asset_telemetry import begin_nested_missing_asset_scope, end_missing_asset_scope
+
 from .plot import Canvas
 from .utils import renderer_code_fingerprint
 
@@ -27,6 +29,9 @@ class PreparedCanvas:
     context: CanvasPreparation
     key: str
     image: Any = None
+    # The factory recorded no missing asset of its own. Only then may the fragment be stored while
+    # ANOTHER part of the same request shows a placeholder (see `prepare_cached_canvas`).
+    clean: bool = False
 
 
 _preparation: ContextVar[CanvasPreparation | None] = ContextVar("canvas_preparation", default=None)
@@ -72,9 +77,17 @@ async def prepare_cached_canvas(cache_key: str, factory) -> Canvas:
     material = ["prepared-canvas", cache_key, context.options, renderer_code_fingerprint()]
     key = hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
     image = fragment_cache.get_native_fragment_cached(key, bg_hour=context.bg_hour, signatures=context.signatures)
+    clean = False
     if image is None:
-        canvas = await factory()
+        # Count this child's own misses. The fragment pool refuses to store anything while the request has
+        # a missing asset, and one placeholder anywhere (a single unreleased event banner in event/list)
+        # used to keep every sibling uncacheable: each request re-rendered all ~230 entries (4-6 s).
+        scope = begin_nested_missing_asset_scope()
+        try:
+            canvas = await factory()
+        finally:
+            clean = end_missing_asset_scope(scope) == 0
     else:
         canvas = _LeasedCanvas(w=image.width, h=image.height).set_padding(0)
-    canvas._native_prepared_canvas = PreparedCanvas(context, key, image)
+    canvas._native_prepared_canvas = PreparedCanvas(context, key, image, clean)
     return canvas

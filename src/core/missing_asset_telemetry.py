@@ -47,10 +47,14 @@ _missing_asset_counts: Counter[str] = Counter()
 class _MissingAssetScope:
     _lock: threading.Lock = field(default_factory=threading.Lock)
     count: int = 0
+    # A nested scope forwards every miss to its parent, so the request total never changes.
+    parent: _MissingAssetScope | None = None
 
     def add(self) -> None:
         with self._lock:
             self.count += 1
+        if self.parent is not None:
+            self.parent.add()
 
     def read(self) -> int:
         with self._lock:
@@ -83,6 +87,17 @@ def record_missing_asset(reason: str) -> None:
 def begin_missing_asset_scope() -> MissingAssetScopeToken:
     """Open a fresh request scope (shared by copied contexts on pool threads)."""
     scope = _MissingAssetScope()
+    return MissingAssetScopeToken(token=_scope_var.set(scope), scope=scope)
+
+
+def begin_nested_missing_asset_scope() -> MissingAssetScopeToken:
+    """Open a scope that counts only what happens inside it, still adding every miss to the enclosing one.
+
+    For one cacheable piece of a request (a prepared child canvas): while it is open,
+    `current_missing_asset_count()` reports only that piece's misses, so a placeholder elsewhere in the
+    request does not stop a clean piece from being cached.
+    """
+    scope = _MissingAssetScope(parent=_scope_var.get())
     return MissingAssetScopeToken(token=_scope_var.set(scope), scope=scope)
 
 
