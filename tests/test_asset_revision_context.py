@@ -16,6 +16,26 @@ from tests.test_assets_mirror import LOGICAL, OBJECT_KEY, _make
 @pytest.fixture(autouse=True)
 def reset_latest(monkeypatch):
     monkeypatch.setattr(request_context, "_latest", "")
+    monkeypatch.setattr(request_context, "_latest_changes", 0)
+
+
+def test_request_revision_changes_are_counted_and_logged(tmp_path, caplog):
+    mirror, _ = _make(tmp_path)
+    caplog.set_level("INFO", logger="src.assets.request_context")
+    try:
+        # "" (no directive) and the first revision are not changes; a nested scope of the same one is not either.
+        for revision in ("", "a" * 64, "a" * 64, "", "b" * 64, "a" * 64):
+            end_asset_revision(begin_asset_revision(revision))
+        snap = mirror.stats_snapshot()
+    finally:
+        mirror.close()
+    assert snap["request_revision"] == "a" * 64
+    assert snap["request_revision_changes"] == 2
+    changes = [r.getMessage() for r in caplog.records if r.getMessage().startswith("asset_revision.changed")]
+    assert changes == [
+        f"asset_revision.changed from={'a' * 64} to={'b' * 64}",
+        f"asset_revision.changed from={'b' * 64} to={'a' * 64}",
+    ]
 
 
 def test_same_object_new_revision_fetches_new_bytes(tmp_path):

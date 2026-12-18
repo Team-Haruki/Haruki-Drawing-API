@@ -35,6 +35,8 @@ LOGICAL = "asset/jp-assets/startapp/music/jacket/j001.png"
 OBJECT_KEY = "jp-assets/startapp/music/jacket/j001.png"
 
 STATS_KEYS = {
+    "request_revision",
+    "request_revision_changes",
     "enabled",
     "source",
     "disabled_reason",

@@ -130,7 +130,10 @@ the Skia chapter below — the three caches in the table above are not the whole
 keyed with file signatures like everything else, sized by `custom_profile_glyph_cache_*` /
 `custom_profile_sprite_cache_*`, and unlike the other cache knobs **on by default**: the renderer's 1.5s+ cold path
 *was* these caches dying with each request), plus two that are not caches: `asset_mirror` (the asset mirror's
-counters, `enabled=false` unless `assets.source` is `mirror`) and `missing_assets` (`{"total", "by_reason"}` from
+counters, `enabled=false` unless `assets.source` is `mirror`; its `version_changes` counts only the polled
+process version, so read `request_revision` / `request_revision_changes` for Cloud's per-request
+`X-Haruki-Asset-Revision`, and a `mirror.revision_index_mismatch` log line for a revision the bucket's
+pointers do not add up to) and `missing_assets` (`{"total", "by_reason"}` from
 `src/core/missing_asset_telemetry.py`). The `Painter` disk cache has no
 `stats()` and appears nowhere in `src/core/health.py`; to size it you have to look at the directory.
 
@@ -177,8 +180,11 @@ or honor's footer is charged only to Skia and makes the comparison invalid.
 ### Native triangle background tiles
 
 Only a scene's top-level, full-size, untransformed `TriangleBg` may reuse immutable raster tiles.
-The tiles live in their **own** Rust pool, `HARUKI_SKIA_BACKGROUND_CACHE_MB` (default 64; zero disables
-reuse), never in the asset raster pool. They used to share it: the key carries the canvas height and page
+The tiles live in their **own** Rust pool, `HARUKI_SKIA_BACKGROUND_CACHE_MB` (**default 0, i.e. off**; a
+positive value opts in), never in the asset raster pool. It is off because it never paid: in its own 64 MiB
+pool the three production nodes made about 1,100 lookups in 17 hours (2026-12-17/18) and got **0 hits**,
+while the pool sat full (over 1,000 evictions per node). A page must repeat its exact size within the few
+minutes its fractional-hour palette holds. A disabled pool counts no bypasses. The tiles used to share the asset pool: the key carries the canvas height and page
 heights follow their content, so production hit about 1 background in 400 while every miss admitted up to a
 quarter of the asset pool and evicted resized assets that did repeat. Quantising the height would change
 the scatter and every page's pixels, so do not "fix" the hit rate that way. Each tile is at most 512 rows

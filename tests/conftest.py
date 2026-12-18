@@ -13,7 +13,14 @@ So such tests must be explicitly gated, not left to luck:
 
 from __future__ import annotations
 
+import os
+
 import pytest
+
+# The native background-tile pool is off by default (rust/.../triangle_cache.rs). The renderer reads this
+# variable once, on the pool's first use in the process, so it is set here, before any test renders:
+# tests/test_native_triangle_cache.py covers the pool enabled; its default-off test runs in a subprocess.
+os.environ.setdefault("HARUKI_SKIA_BACKGROUND_CACHE_MB", "64")
 
 
 def fonts_available() -> bool:
