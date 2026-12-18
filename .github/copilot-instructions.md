@@ -143,7 +143,11 @@ code and every recorded asset/font signature; TriangleBg fragments additionally 
 hour. A direct subtree (honor badge) uses its complete IR as key material. Asset-backed subtrees and
 native-generated placeholder bytes
 are eligible; arbitrary encoded inputs and Pillow rasters remain ineligible. Placeholder-bearing callers
-must include missing-asset signatures so arrival invalidates the key. Shared dependency stats are reused
+must include missing-asset signatures so arrival invalidates the key. Nothing is stored while the request has
+a missing asset, with one exception: a prepared child canvas (`prepare_cached_canvas`) whose own factory,
+lowering and drawing recorded none is judged in its own nested missing-asset scope
+(`begin_nested_missing_asset_scope`, which still forwards every miss to the request). Before that, one
+unreleased banner made all ~230 event/list entries miss on every request. Shared dependency stats are reused
 only within one IRPainter scene. Pillow-bicubic fragments cache their final resized raster (keyed by
 destination size and filter); other filters keep the natural raster to preserve blend rounding.
 On insertion, the optional native `decode_fragment_rgba` decoder materializes immutable premultiplied
