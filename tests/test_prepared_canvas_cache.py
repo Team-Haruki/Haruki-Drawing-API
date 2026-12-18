@@ -244,7 +244,8 @@ def test_event_phase_changes_rebuild_but_footer_remains_outside_fragment(case, m
 
     monkeypatch.setattr(drawer, "_preload_event_entry_assets", load)
     monkeypatch.setattr(drawer, "_build_event_list_entry_canvas", build)
-    monkeypatch.setattr(drawer, "_build_event_list_entry_cache_key", lambda _, phase: phase)
+    monkeypatch.setattr(drawer, "_event_list_entry_key_material", lambda _, phase: {"phase": phase})
+    monkeypatch.setattr(drawer, "_build_event_list_entry_cache_key", lambda _, phase, _signatures: phase)
 
     async def render(time, footer_color):
         async def page():

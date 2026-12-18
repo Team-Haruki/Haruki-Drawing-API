@@ -108,10 +108,13 @@ def test_the_key_that_lacked_signatures_now_carries_them():
     from src.sekai.event import drawer as event_drawer
 
     source = inspect.getsource(event_drawer._build_event_list_entry_cache_key)
-    assert "asset_signatures=collect_asset_signatures(" in source, (
+    assert "collect_asset_signatures(" in source
+    assert "asset_signatures=asset_signatures" in source, (
         "the event_list_entry cache key is built from the request alone — an asset replaced on disk "
         "will keep serving the old image until the entry expires"
     )
+    # The request path signs after fetching cold mirror keys, so its first key is the one later requests build.
+    assert "fetch_and_collect_asset_signatures(" in inspect.getsource(event_drawer._get_event_list_entry_canvas)
 
 
 def test_card_pages_are_not_cached():
@@ -167,3 +170,68 @@ def test_the_fingerprint_hashes_content_not_mtimes():
     source = inspect.getsource(utils.renderer_code_fingerprint)
     assert "read_bytes()" in source
     assert "st_mtime" not in source
+
+
+class _RevisionMirror:
+    """Just enough of `AssetMirror` for `_resolve_asset_path` / `get_image_asset_signature`."""
+
+    def __init__(self, base: Path, revision: str) -> None:
+        from src.assets.keymap import AssetKeyMap
+
+        self._base = base
+        self._map = AssetKeyMap(mirror_dir="mirror", version=revision)
+        self.version = revision
+        self.mirror_root = base / "mirror"
+
+    def local_path(self, logical):
+        mapped = self._map.map(logical)
+        return None if mapped is None else (self._base / mapped.mirror_rel, mapped)
+
+    def ensure_local(self, logical):
+        return None
+
+    def last_miss_reason(self):
+        return None
+
+
+def test_a_mirror_revision_publish_keeps_untouched_assets_keys(tmp_path, monkeypatch):
+    """Cloud publishes a new asset revision every few hours; the mirror links an untouched object into the
+    new revision directory with the same mtime and size. Signing the revision directory made every
+    fragment key change on each publish (production 2026-12-18: event/list hit rate 1-5%)."""
+    import os
+
+    from src.sekai.base import utils
+
+    logical = "asset/jp-assets/startapp/thumbnail/chara/res001_no001_normal.png"
+    old = _png(tmp_path / "mirror" / "rev-a" / logical.removeprefix("asset/"), (0, 0, 255, 255))
+    stamp = old.stat().st_mtime_ns
+    new = tmp_path / "mirror" / "rev-b" / logical.removeprefix("asset/")
+    new.parent.mkdir(parents=True)
+    os.link(old, new)  # `AssetMirror._carry`
+    material = {"cards": [{"thumbnail": logical}], "static": "static.png"}
+    _png(tmp_path / "static.png", (1, 2, 3, 255))
+
+    def key(revision):
+        monkeypatch.setattr(utils, "_asset_mirror", lambda: _RevisionMirror(tmp_path, revision))
+        utils.clear_resolved_path_cache()
+        signatures = collect_asset_signatures(tmp_path, material)
+        return build_rendered_image_cache_key("event_list_entry", material, asset_signatures=signatures), signatures
+
+    key_a, signatures = key("rev-a")
+    assert signatures[logical]["resolved_path"] == "mirror:" + logical.removeprefix("asset/")
+    assert signatures["static.png"]["resolved_path"] == str((tmp_path / "static.png").resolve())
+    assert key("rev-b")[0] == key_a
+
+    # A publish that DID touch the object (a re-upload stamps a new last-modified) still moves the key,
+    # even with identical bytes; the conservative direction.
+    new.unlink()
+    new.write_bytes(old.read_bytes())
+    os.utime(new, ns=(stamp + 1, stamp + 1))
+    assert key("rev-b")[0] != key_a
+
+
+def test_without_a_mirror_the_signed_path_is_the_file_path(tmp_path):
+    from src.sekai.base.utils import get_image_asset_signature
+
+    _png(tmp_path / "card.png", (0, 0, 255, 255))
+    assert get_image_asset_signature(tmp_path, "card.png")["resolved_path"] == str((tmp_path / "card.png").resolve())

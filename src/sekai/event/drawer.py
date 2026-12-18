@@ -39,6 +39,7 @@ from src.sekai.base.timezone import caller_label, datetime_from_millis, format_u
 from src.sekai.base.utils import (
     build_rendered_image_cache_key,
     collect_asset_signatures,
+    fetch_and_collect_asset_signatures,
     get_asset_image_ref,
     get_optional_asset_image_ref,
     get_readable_timedelta,
@@ -820,16 +821,18 @@ def _resolve_event_list_entry_bg_color(phase: str) -> tuple[int, int, int, int]:
     return WIDGET_BG_COLOR
 
 
-def _build_event_list_entry_cache_key(d, phase: str) -> str:
-    request_payload = {
+def _event_list_entry_key_material(d, phase: str) -> dict:
+    return {
         "event": d.model_dump(mode="json"),
         "phase": phase,
     }
-    return build_rendered_image_cache_key(
-        "event_list_entry",
-        request_payload,
-        asset_signatures=collect_asset_signatures(ASSETS_BASE_DIR, request_payload),
-    )
+
+
+def _build_event_list_entry_cache_key(d, phase: str, asset_signatures: dict | None = None) -> str:
+    request_payload = _event_list_entry_key_material(d, phase)
+    if asset_signatures is None:
+        asset_signatures = collect_asset_signatures(ASSETS_BASE_DIR, request_payload)
+    return build_rendered_image_cache_key("event_list_entry", request_payload, asset_signatures=asset_signatures)
 
 
 async def _preload_event_entry_assets(d) -> dict[str, object]:
@@ -910,7 +913,8 @@ async def _get_event_list_entry_canvas(d, now, style1: TextStyle, style2: TextSt
     from src.sekai.base.canvas_cache import prepare_cached_canvas
 
     phase = _resolve_event_list_entry_phase(d.start_at, d.end_at, now)
-    cache_key = _build_event_list_entry_cache_key(d, phase)
+    signatures = await fetch_and_collect_asset_signatures(ASSETS_BASE_DIR, _event_list_entry_key_material(d, phase))
+    cache_key = _build_event_list_entry_cache_key(d, phase, signatures)
 
     async def build():
         loaded = await _preload_event_entry_assets(d)

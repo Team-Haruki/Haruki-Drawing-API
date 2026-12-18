@@ -106,6 +106,11 @@ Skia chapter), and every other endpoint re-renders.
 
 `tests/test_asset_signature_cache_key.py` pins both. A new page/fragment cache must satisfy it.
 
+In mirror mode a signature's `resolved_path` is `mirror:<object_key>`, without the revision directory. Cloud publishes a
+new asset revision every few hours and the mirror hard-links each untouched object into it (same mtime, stamped from
+the remote last-modified, same size), so signing the revision directory changed every mirrored key on each publish.
+A re-uploaded object gets a new last-modified and still moves the key, even when its bytes are unchanged.
+
 Resize results are **also** cached in the same general/thumb pool — see `get_img_resized()` and `get_img_resized_long_edge()`. Always prefer these over per-request `dict` caches; the global pool persists across requests.
 
 Sizes are configured in `configs.yaml` under `drawing.*` and exported as `IMAGE_CACHE_SIZE`, `THUMB_CACHE_SIZE`, `COMPOSED_IMAGE_CACHE_SIZE`, with their `*_MAX_BYTES` companions. Setting a size to `0` disables that pool.
@@ -173,6 +178,13 @@ build that tree. Prepared children must be embedded through CanvasImageBox in th
 request; misuse fails explicitly. Keys include all request/layout/time inputs and missing-asset
 signatures, plus renderer context and code. Natural-size fragments support downstream resizing;
 page time/background/watermark stay outside the entry cache. No separate size/index pool exists.
+Sign a prepared child's key with `await fetch_and_collect_asset_signatures(...)` (event/list, vlive): keys are built
+on the event loop, where an asset still only in the bucket signs as missing; the factory then fetches it, so the next
+request's key differed and every entry with a fresh asset missed twice (event/list in production needed a third
+request per node and revision). The fetching collector pulls those keys first on the asset fetch pool and signs
+what is on disk, so the factory loads exactly the signed files. Do not re-sign after the factory instead: a
+candidate list can select its fallback and then see the preferred file arrive, which would publish the fallback
+under a key that says the preferred one is present.
 
 This is a separate process pool using `composed_image_cache_size`, `composed_image_cache_max_mb` and TTL;
 those knobs now size three independent pools (Pillow composed, honor response, native fragment). Weight is at
