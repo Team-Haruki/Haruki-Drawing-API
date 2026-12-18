@@ -93,8 +93,9 @@ async def test_vlive_entry_delegates_native_cache_and_preserves_key(monkeypatch)
     canvas = Canvas(w=3, h=3)
     observed = []
 
-    async def prepare(key, factory):
+    async def prepare(key, factory, *, rekey):
         observed.append(key)
+        observed.append(rekey())
         return await factory()
 
     monkeypatch.setattr(canvas_cache, "prepare_cached_canvas", prepare)
@@ -102,7 +103,7 @@ async def test_vlive_entry_delegates_native_cache_and_preserves_key(monkeypatch)
     monkeypatch.setattr(drawer, "_preload_vlive_entry_assets", lambda *_: _async_value({}))
     monkeypatch.setattr(drawer, "_build_vlive_entry_canvas", lambda *_, **kwargs: canvas)
     assert await drawer._get_vlive_list_entry_canvas(_live(), NOW) == (canvas, "key")
-    assert observed == ["key"]
+    assert observed == ["key", "key"]
 
 
 @pytest.mark.anyio

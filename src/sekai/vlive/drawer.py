@@ -270,7 +270,12 @@ async def _get_vlive_list_entry_canvas(vlive: VLiveBrief, now: datetime, request
         loaded = await _preload_vlive_entry_assets(vlive)
         return _build_vlive_entry_canvas(vlive, loaded, now, time_texts=time_texts, type_label=type_label)
 
-    return await prepare_cached_canvas(cache_key, build), cache_key
+    canvas = await prepare_cached_canvas(
+        cache_key,
+        build,
+        rekey=lambda: _build_vlive_entry_cache_key(vlive, now, time_texts=time_texts, type_label=type_label),
+    )
+    return canvas, cache_key
 
 
 async def _build_vlive_list_canvas(rqd: VLiveListRequest, now: datetime | None = None) -> Canvas:

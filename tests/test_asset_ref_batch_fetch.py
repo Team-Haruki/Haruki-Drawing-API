@@ -145,5 +145,6 @@ def test_signature_on_the_event_loop_skips_the_mirror(tmp_path, probe_mirror) ->
 
     # Off the loop the signature still resolves through the mirror, as before.
     signature = utils.get_image_asset_signature(tmp_path, _LOGICAL.format(7))
-    assert signature["resolved_path"] == str(tmp_path / "mirror" / "v0" / _OBJECT_KEY.format(7))
+    # The revision directory ("v0") is not signed: a publish that links the object over keeps its keys.
+    assert signature["resolved_path"] == "mirror:" + _OBJECT_KEY.format(7)
     assert store.reads == [_OBJECT_KEY.format(7)]

@@ -916,7 +916,8 @@ async def _get_event_list_entry_canvas(d, now, style1: TextStyle, style2: TextSt
         loaded = await _preload_event_entry_assets(d)
         return _build_event_list_entry_canvas(d, loaded, phase, style1, style2)
 
-    return await prepare_cached_canvas(cache_key, build), cache_key
+    canvas = await prepare_cached_canvas(cache_key, build, rekey=lambda: _build_event_list_entry_cache_key(d, phase))
+    return canvas, cache_key
 
 
 # 合成活动列表图片

@@ -656,10 +656,37 @@ def get_image_asset_signature(base_path: Path, path: AssetKey | None) -> dict[st
 
     return {
         "source_path": path,
-        "resolved_path": full_path_str,
+        "resolved_path": _revision_stable_path(full_path_str),
         "mtime_ns": stat.st_mtime_ns,
         "size": stat.st_size,
     }
+
+
+@lru_cache(maxsize=8)
+def _mirror_root_prefixes(root: str) -> tuple[str, ...]:
+    """``root`` as given and resolved (asset paths come out of `_resolve_asset_path` resolved), each + sep."""
+    return tuple(dict.fromkeys((root + os.sep, str(Path(root).resolve()) + os.sep)))
+
+
+def _revision_stable_path(full_path_str: str) -> str:
+    """``full_path_str`` without the mirror's per-revision directory, for signatures only.
+
+    Mirror files live at ``<mirror_root>/<revision>/<object_key>`` and Cloud publishes a new revision every few
+    hours. Signing the revision made every fragment/payload key built from a mirrored asset change on each
+    publish, although an object the publish did not touch keeps its bytes: the mirror stamps its copy with the
+    remote last-modified time and hard-links it across revisions. ``(object_key, mtime_ns, size)`` is the same
+    proof the mirror's own carry-over trusts (`AssetMirror._carry_by_stat`). Paths outside the mirror (local
+    tree, static images, birthday fallbacks into those) are returned unchanged.
+    """
+    root = getattr(_asset_mirror(), "mirror_root", None)
+    if root is None:
+        return full_path_str
+    for prefix in _mirror_root_prefixes(str(root)):
+        if full_path_str.startswith(prefix):
+            _revision, sep, object_key = full_path_str[len(prefix) :].partition(os.sep)
+            if sep and object_key:
+                return "mirror:" + object_key
+    return full_path_str
 
 
 _ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")

@@ -305,3 +305,58 @@ def test_concurrent_requests_keep_distinct_preparation_contexts(case):
         assert len(png_calls) == len(jpg_calls) == 1
 
     asyncio.run(go())
+
+
+def test_asset_fetched_by_the_factory_is_stored_under_the_rebuilt_key(case):
+    """The mirror fetches inside the factory, after the key was signed on the event loop.
+
+    Without `rekey` the entry is stored under the pre-fetch ("missing") key, the second request
+    signs the arrived file, misses and re-renders; only the third one hits (event/list 2026-12-18).
+    """
+    import json
+
+    from src.sekai.base.utils import get_image_asset_signature
+
+    path, pool = case
+    data = path.read_bytes()
+    path.unlink()
+    calls = []
+
+    def sign():
+        return json.dumps(get_image_asset_signature(path.parent, path.name), sort_keys=True)
+
+    async def render(*, rekey):
+        async def build_child():
+            calls.append("build")
+            if not path.exists():  # what `ensure_local` does on a pool thread
+                path.write_bytes(data)
+            image = await get_asset_image_ref(path.parent, path.name)
+            with Canvas(bg=FillBg((0, 0, 0, 0))).set_size((31, 29)) as child:
+                ImageBox(image, size=(31, 29))
+            return child
+
+        async def build_page():
+            key = sign()
+            child = await prepare_cached_canvas(key, build_child, rekey=sign if rekey else None)
+            with Canvas(bg=FillBg((12, 30, 70, 119))).set_size((70, 60)) as page:
+                CanvasImageBox(child, cache_key=key)
+            return page
+
+        return rgba(await renderer.render_canvas_payload(build_page, endpoint="prepared_test", bg_hour=12))
+
+    async def go():
+        first = await render(rekey=True)
+        assert await render(rekey=True) == first
+        assert calls == ["build"]
+        assert pool.stats()["entries"] == 1
+
+        # Control: the old call shape needs a second build before it can hit.
+        pool.clear()
+        path.unlink()
+        calls.clear()
+        await render(rekey=False)
+        await render(rekey=False)
+        await render(rekey=False)
+        assert calls == ["build", "build"]
+
+    asyncio.run(go())
