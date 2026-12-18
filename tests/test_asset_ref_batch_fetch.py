@@ -148,3 +148,93 @@ def test_signature_on_the_event_loop_skips_the_mirror(tmp_path, probe_mirror) ->
     # The revision directory ("v0") is not signed: a publish that links the object over keeps its keys.
     assert signature["resolved_path"] == "mirror:" + _OBJECT_KEY.format(7)
     assert store.reads == [_OBJECT_KEY.format(7)]
+
+
+def test_signing_fetches_cold_bucket_keys_first_so_the_key_is_stable(tmp_path, probe_mirror) -> None:
+    """A key signed while an asset is still only in the bucket says "missing"; the render then fetches it, and
+    the next request's key differs, so it missed a second time (event/list, 2026-12-18). The fetching
+    collector pulls cold keys first, in parallel, and signs what is on disk."""
+    mirror, store = probe_mirror
+    for index in range(6):
+        store.objects[_OBJECT_KEY.format(index)] = _png_bytes((3, 3))
+    material = {
+        "cards": [_LOGICAL.format(i) for i in range(6)],
+        "gone": _LOGICAL.format(99),  # absent remotely: stays missing
+        "static": "static_images/none.png",  # not a bucket key: never fetched
+    }
+
+    async def sign_twice():
+        started = time.perf_counter()
+        first = await utils.fetch_and_collect_asset_signatures(tmp_path, material)
+        elapsed = time.perf_counter() - started
+        return first, elapsed, await utils.fetch_and_collect_asset_signatures(tmp_path, material)
+
+    first, elapsed, second = asyncio.run(sign_twice())
+
+    assert first == second
+    assert all("mtime_ns" in first[_LOGICAL.format(i)] for i in range(6))
+    assert first[_LOGICAL.format(99)] == {"source_path": _LOGICAL.format(99), "missing": True}
+    assert first["static_images/none.png"] == {"source_path": "static_images/none.png", "missing": True}
+    # Seven 0.1 s reads (six objects and the absent one) overlapped instead of running serially.
+    assert 1 < store.peak <= 6
+    assert elapsed < 0.5
+    assert sorted(store.reads) == sorted([_OBJECT_KEY.format(i) for i in range(6)] + [_OBJECT_KEY.format(99)])
+    assert mirror.stats.snapshot()["skipped_on_loop"] == 0
+
+
+def test_signing_a_warm_material_never_touches_the_fetch_pool(tmp_path, probe_mirror) -> None:
+    path = tmp_path / "mirror" / "v0" / _OBJECT_KEY.format(0)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_png_bytes((3, 3)))
+
+    signatures = asyncio.run(utils.fetch_and_collect_asset_signatures(tmp_path, {"card": _LOGICAL.format(0)}))
+
+    assert signatures == utils.collect_asset_signatures(tmp_path, {"card": _LOGICAL.format(0)})
+    assert utils._asset_fetch_pool is None
+
+
+def test_a_cold_entry_is_built_once_and_hit_by_the_next_request(tmp_path, probe_mirror, monkeypatch) -> None:
+    """End to end through the prepared-canvas pool: the first request's key must be the second one's."""
+    from src.sekai.base.canvas_cache import prepare_cached_canvas
+    from src.sekai.base.plot import Canvas, CanvasImageBox, FillBg, ImageBox
+    from src.sekai.skia_renderer import canvas as renderer, fragment_cache
+    from src.sekai.skia_renderer.payload_cache import _SkiaPayloadCache
+
+    try:
+        renderer.load_native_renderer()
+    except ImportError:
+        pytest.skip("native renderer unavailable")
+    monkeypatch.setattr(fragment_cache, "_cache", _SkiaPayloadCache(8, 1024 * 1024, 60))
+    monkeypatch.setattr(renderer, "ASSETS_BASE_DIR", tmp_path)
+    _mirror, store = probe_mirror
+    store.objects[_OBJECT_KEY.format(0)] = _png_bytes((7, 5))
+    material = {"card": _LOGICAL.format(0)}
+    builds = []
+
+    async def render():
+        async def build_child():
+            builds.append(1)
+            image = await utils.get_asset_image_ref(tmp_path, _LOGICAL.format(0))
+            with Canvas(bg=FillBg((0, 0, 0, 0))).set_size((7, 5)) as child:
+                ImageBox(image, size=(7, 5))
+            return child
+
+        async def page():
+            signatures = await utils.fetch_and_collect_asset_signatures(tmp_path, material)
+            key = utils.build_rendered_image_cache_key("probe_entry", material, asset_signatures=signatures)
+            child = await prepare_cached_canvas(key, build_child)
+            with Canvas(bg=FillBg((9, 9, 9, 255))).set_size((20, 20)) as result:
+                CanvasImageBox(child, cache_key=key)
+            return result
+
+        payload = await renderer.render_canvas_payload(page, endpoint="probe", bg_hour=12, export_format="png")
+        return payload.image_bytes
+
+    async def go():
+        first = await render()
+        assert await render() == first
+        assert await render() == first
+
+    asyncio.run(go())
+    assert builds == [1]
+    assert store.reads == [_OBJECT_KEY.format(0)]

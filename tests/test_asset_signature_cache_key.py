@@ -108,10 +108,13 @@ def test_the_key_that_lacked_signatures_now_carries_them():
     from src.sekai.event import drawer as event_drawer
 
     source = inspect.getsource(event_drawer._build_event_list_entry_cache_key)
-    assert "asset_signatures=collect_asset_signatures(" in source, (
+    assert "collect_asset_signatures(" in source
+    assert "asset_signatures=asset_signatures" in source, (
         "the event_list_entry cache key is built from the request alone — an asset replaced on disk "
         "will keep serving the old image until the entry expires"
     )
+    # The request path signs after fetching cold mirror keys, so its first key is the one later requests build.
+    assert "fetch_and_collect_asset_signatures(" in inspect.getsource(event_drawer._get_event_list_entry_canvas)
 
 
 def test_card_pages_are_not_cached():

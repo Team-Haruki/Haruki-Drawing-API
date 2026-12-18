@@ -178,10 +178,13 @@ build that tree. Prepared children must be embedded through CanvasImageBox in th
 request; misuse fails explicitly. Keys include all request/layout/time inputs and missing-asset
 signatures, plus renderer context and code. Natural-size fragments support downstream resizing;
 page time/background/watermark stay outside the entry cache. No separate size/index pool exists.
-Pass `rekey` (the caller's own key builder) to `prepare_cached_canvas`: keys are signed on the event loop, where
-an asset the mirror has not fetched yet signs as missing, and the factory then fetches it. A miss stores its
-fragment under the key rebuilt after the factory, which is the key the next request computes. Without it every
-entry with a fresh asset missed twice; event/list in production needed a third request per node and revision.
+Sign a prepared child's key with `await fetch_and_collect_asset_signatures(...)` (event/list, vlive): keys are built
+on the event loop, where an asset still only in the bucket signs as missing; the factory then fetches it, so the next
+request's key differed and every entry with a fresh asset missed twice (event/list in production needed a third
+request per node and revision). The fetching collector pulls those keys first on the asset fetch pool and signs
+what is on disk, so the factory loads exactly the signed files. Do not re-sign after the factory instead: a
+candidate list can select its fallback and then see the preferred file arrive, which would publish the fallback
+under a key that says the preferred one is present.
 
 This is a separate process pool using `composed_image_cache_size`, `composed_image_cache_max_mb` and TTL;
 those knobs now size three independent pools (Pillow composed, honor response, native fragment). Weight is at
