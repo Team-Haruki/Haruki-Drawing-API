@@ -83,6 +83,40 @@ def test_renderer_epoch_changes_with_native_binary(monkeypatch, tmp_path):
         cache_identity.renderer_epoch.cache_clear()
 
 
+def test_renderer_epoch_changes_with_the_chart_renderer_wheel(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from src.sekai.base import utils as render_utils
+
+    # Both wheels are packages: the extension sits next to __init__.py.
+    for module in ("haruki_skia_renderer", "pjsekai_scores_rs"):
+        package = tmp_path / module
+        package.mkdir()
+        (package / "__init__.py").write_bytes(b"")
+        (package / "native.so").write_bytes(b"v1")
+    missing: set[str] = set()
+    monkeypatch.setattr(
+        cache_identity.importlib.util,
+        "find_spec",
+        lambda name: None if name in missing else SimpleNamespace(origin=str(tmp_path / name / "__init__.py")),
+    )
+    monkeypatch.setattr(render_utils, "renderer_code_fingerprint", lambda: "python-v1")
+
+    def identity():
+        cache_identity.renderer_epoch.cache_clear()
+        return cache_identity.renderer_epoch()
+
+    try:
+        first = identity()
+        assert first is not None
+        (tmp_path / "pjsekai_scores_rs" / "native.so").write_bytes(b"v2")
+        assert identity() not in (None, first)
+        missing.add("pjsekai_scores_rs")
+        assert identity() is None
+    finally:
+        cache_identity.renderer_epoch.cache_clear()
+
+
 def test_incomplete_page_and_fragment_do_not_become_clean_warm_hits():
     from src.core import debug
     from src.sekai.skia_renderer.payload_cache import _SkiaPayloadCache

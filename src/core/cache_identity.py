@@ -2,7 +2,7 @@
 
 The epoch has two parts:
 
-- A process-lifetime part: Python source, the native renderer, fonts, custom-profile
+- A process-lifetime part: Python source, the native renderers, fonts, custom-profile
   material and pixel-affecting settings. These are loaded once by the renderer, so
   replacing them requires a restart and they are scanned once.
 - The local static tree (``assets.base_dir / assets.result_asset_path``). Image
@@ -38,6 +38,9 @@ _PIXEL_ENV = (
     "HARUKI_SKIA_RASTER_CACHE_OVERSAMPLE",
     "HARUKI_BG_TEST_HOUR",
 )
+# Native extensions that draw pixels. Charts come from the pjsekai_scores_rs wheel, so a
+# release that only upgrades it must still retire the cached charts.
+_PIXEL_MODULES = ("haruki_skia_renderer", "pjsekai_scores_rs")
 _PIXEL_SETTINGS = (
     "export_image_format",
     "jpg_quality",
@@ -114,6 +117,14 @@ def _static_digest(entries: list[tuple[str, Path, int, int]]) -> str:
     return digest.hexdigest()
 
 
+def _module_binaries(name: str) -> list[Path]:
+    spec = importlib.util.find_spec(name)
+    if spec is None or spec.origin is None:
+        return []
+    origin = Path(spec.origin)
+    return sorted(origin.parent.glob("*.so")) if origin.suffix == ".py" else [origin]
+
+
 @lru_cache(maxsize=1)
 def _process_epoch() -> str | None:
     from src.sekai.base.utils import renderer_code_fingerprint
@@ -122,19 +133,18 @@ def _process_epoch() -> str | None:
     source = renderer_code_fingerprint()
     if source == "unknown":
         return None
-    spec = importlib.util.find_spec("haruki_skia_renderer")
-    if spec is None or spec.origin is None:
-        return None
-    origin = Path(spec.origin)
-    binaries = sorted(origin.parent.glob("*.so")) if origin.suffix == ".py" else [origin]
-    if not binaries:
-        return None
+    binaries: list[tuple[str, Path]] = []
+    for module in _PIXEL_MODULES:
+        found = _module_binaries(module)
+        if not found:
+            return None
+        binaries += ((f"{module}/{path.name}", path) for path in found)
     digest = hashlib.sha256(source.encode())
     try:
-        for binary in binaries:
+        for label, binary in binaries:
             if not binary.is_file():
                 return None
-            _file(digest, binary.name, binary)
+            _file(digest, label, binary)
         for role in ("default", "bold", "heavy", "emoji"):
             name = getattr(settings.font, role)
             # Match native resolution candidates, including absent alternatives.
