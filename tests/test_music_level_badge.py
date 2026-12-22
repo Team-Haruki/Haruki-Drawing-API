@@ -26,6 +26,7 @@ def test_plus_is_a_small_raised_suffix_without_shrinking_the_digits(label, font_
     assert number.style.size == plain.style.size == font_size
     assert mark._get_lines() == ["+"]
     assert 0.5 * font_size <= mark.style.size <= 0.67 * font_size
+    assert raised.sep >= 0
     assert raised.item_valign == "t"
     assert mark.text_offset_y < 0
     assert raised._get_self_size()[1] == plain._get_self_size()[1]
@@ -35,6 +36,10 @@ def test_plus_is_a_small_raised_suffix_without_shrinking_the_digits(label, font_
 
 
 def test_oversized_custom_level_stays_within_its_badge():
-    badge = music_level_box("123456+", 34, (68, 58))
+    badge = music_level_box("123456+", 34, (68, 58), overflow="clip")
+    number, mark = badge.items
     assert badge._get_self_size() == (68, 58)
-    assert badge.items[-1]._get_lines() == ["+"]
+    assert badge.sep >= 0
+    mark_x = badge.h_padding + badge._get_content_pos()[0] + number._get_self_size()[0] + badge.sep
+    assert mark_x + mark._get_self_size()[0] <= 68 - badge.h_padding
+    assert mark._get_lines() == ["+"]

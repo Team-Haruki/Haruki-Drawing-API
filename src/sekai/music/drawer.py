@@ -256,7 +256,7 @@ def _draw_custom_chart_difficulty(rqd: MusicDetailRequest, width: int, height: i
     level = format_music_level(info.play_level, info.is_plus)
     note_count = _custom_chart_stat_text(info.note_count)
     with HSplit().set_padding(16).set_sep(14).set_content_align("c").set_item_align("c").set_w(width).set_h(height):
-        music_level_box(level, 34, (68, 58)).set_bg(roundrect_bg(fill=diff_color, radius=16))
+        music_level_box(level, 34, (68, 58), overflow="clip").set_bg(roundrect_bg(fill=diff_color, radius=16))
         with VSplit().set_sep(4).set_content_align("c").set_item_align("c"):
             TextBox(
                 diff.upper(),
@@ -1009,7 +1009,7 @@ class _MusicDetailRenderer:
                         continue
                     color = DIFF_COLORS.get(difficulty, (80, 80, 80))
                     level = self.rqd.difficulty.level_text(index)
-                    music_level_box(level, 32, (64, 64)).set_bg(roundrect_bg(fill=color, radius=12))
+                    music_level_box(level, 32, (64, 64), overflow="clip").set_bg(roundrect_bg(fill=color, radius=12))
                 for index, count in enumerate(self.rqd.difficulty.note_count):
                     if count is None:
                         continue

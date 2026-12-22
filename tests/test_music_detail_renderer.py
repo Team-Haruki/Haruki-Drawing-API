@@ -327,3 +327,12 @@ def test_custom_chart_uses_its_own_plus_label():
     number, plus = canvas.items[0].items[0].items
     assert [number._get_lines(), plus._get_lines()] == [["37"], ["+"]]
     assert plus.style.size < number.style.size == 34
+
+
+def test_plain_custom_chart_level_keeps_its_clipping_policy():
+    request = _request(custom_chart_info=CustomChartInfo(score_id="custom", play_level=123456))
+    with drawer.Canvas() as canvas:
+        drawer._draw_custom_chart_difficulty(request, 400, 160)
+    badge = canvas.items[0].items[0]
+    assert badge.overflow == "clip"
+    assert "123456".startswith(badge._get_lines()[0])
