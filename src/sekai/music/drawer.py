@@ -736,7 +736,7 @@ def _draw_music_list_group(
     difficulty_color = DIFF_COLORS.get(difficulty, DIFF_COLORS["master"])
     with VSplit().set_bg(roundrect_bg(alpha=80)).set_padding(8).set_item_align("lt").set_sep(8):
         level_text = music_level_box(f"{difficulty.upper()} {format_music_level(level, is_plus)}", 20)
-        level_text.set_padding((10, 5)).set_bg(roundrect_bg(fill=difficulty_color, radius=5))
+        level_text.set_bg(roundrect_bg(fill=difficulty_color, radius=5))
 
         with Grid(col_count=10).set_sep(5):
             for music in musics:
@@ -833,9 +833,7 @@ def _draw_music_brief_details(
             )
         with HSplit().set_sep(8).set_content_align("c").set_item_align("c"):
             for difficulty_name, level in difficulty_levels:
-                music_level_box(level, 18).set_padding((10, 4)).set_bg(
-                    roundrect_bg(fill=DIFF_COLORS.get(difficulty_name, BLACK), radius=12)
-                )
+                music_level_box(level, 18).set_bg(roundrect_bg(fill=DIFF_COLORS.get(difficulty_name, BLACK), radius=12))
 
 
 async def _draw_music_brief_jacket(music: MusicBriefList, jacket: ImageSource | None) -> None:
