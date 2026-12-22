@@ -54,3 +54,24 @@ def test_music_list_preserves_icon_overrides_missing_refs_and_sorted_placement(m
     assert "icons/not_used.png" not in counts
     assert "results/icon_ap.png" not in counts
     assert "results/icon_.png" not in counts
+
+
+def test_music_list_separates_plus_levels_and_sorts_each_group(monkeypatch):
+    async def fake_refs(_base, paths):
+        return [MissingImageRef() for _ in paths]
+
+    monkeypatch.setattr(drawer, "get_asset_image_refs", fake_refs)
+    request = MusicListRequest(
+        music_list=[
+            {"id": 1, "difficulty": 30, "release_at": 1},
+            {"id": 2, "difficulty": 29, "release_at": 3, "is_plus": True},
+            {"id": 3, "difficulty": 29, "release_at": 4},
+            {"id": 4, "difficulty": 29, "release_at": 2, "is_plus": True},
+        ],
+        jackets_path_list={i: f"{i}.png" for i in (1, 2, 3, 4)},
+        user_results={},
+        required_difficulties="master",
+    )
+    canvas = asyncio.run(drawer._build_music_list_canvas(request))
+    labels = [item.text for item in _walk_widgets(canvas) if isinstance(item, drawer.TextBox)]
+    assert labels[:7] == ["MASTER 29", "3", "MASTER 29+", "4", "2", "MASTER 30", "1"]

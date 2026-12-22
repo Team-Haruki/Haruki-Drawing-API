@@ -32,6 +32,7 @@ from src.sekai.base.plot import (
 from src.sekai.base.text_layout import get_text_size
 from src.sekai.base.timezone import caller_label
 from src.sekai.base.utils import ImageSource, get_asset_image_ref
+from src.sekai.music.model import format_music_level
 from src.sekai.skia_renderer.canvas import render_canvas_payload, skia_plot_enabled
 from src.settings import ASSETS_BASE_DIR, DEFAULT_BOLD_FONT, DEFAULT_FONT
 
@@ -548,9 +549,12 @@ def _draw_music_board_difficulty_column(
         TextBox("难度", title_style).set_size((width, row_height)).set_content_align("c").set_bg(_music_board_row_bg(0))
         for row in rqd.items:
             difficulty_bg = FillBg(DIFF_COLORS.get(row.difficulty, (200, 200, 200)))
-            TextBox(f"{row.level}", TextStyle(DEFAULT_BOLD_FONT, 20, WHITE)).set_size(
-                (width, row_height)
-            ).set_content_align("c").set_bg(difficulty_bg)
+            TextBox(
+                format_music_level(row.level, row.is_plus),
+                TextStyle(DEFAULT_BOLD_FONT, 20, WHITE),
+                wrap=False,
+                overflow="shrink",
+            ).set_size((width, row_height)).set_content_align("c").set_bg(difficulty_bg)
 
 
 def _draw_music_board_text_column(

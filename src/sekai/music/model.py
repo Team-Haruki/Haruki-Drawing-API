@@ -10,6 +10,12 @@ from src.sekai.profile.model import DetailedProfileCardRequest, ProfileCardReque
 # =========================== 数据类的定义 =========================== #
 
 
+def format_music_level(level: int | None, is_plus: bool = False) -> str:
+    if level is None:
+        return "-"
+    return f"{level}+" if is_plus and level > 0 else str(level)
+
+
 class MusicMD(BaseModel):
     r"""MusicMD
 
@@ -57,6 +63,8 @@ class DifficultyInfo(BaseModel):
     ----------
     level : list[int]
         各难度等级列表
+    is_plus : list[bool]
+        与等级列表顺序一致，缺省时不显示加号
     note_count : list[int]
         各难度Note数量列表
     has_append : bool
@@ -66,9 +74,13 @@ class DifficultyInfo(BaseModel):
     """
 
     level: list[int]
+    is_plus: list[bool] = Field(default_factory=list)
     note_count: list[int]
     has_append: bool
     order: list[str] | None = None
+
+    def level_text(self, index: int) -> str:
+        return format_music_level(self.level[index], index < len(self.is_plus) and self.is_plus[index])
 
 
 class MusicVocalInfo(BaseModel):
@@ -115,6 +127,7 @@ class CustomChartInfo(BaseModel):
     description: str | None = None
     difficulty: str | None = None
     play_level: int | None = None
+    is_plus: bool = False
     note_count: int | None = None
     bpm: str | None = None
     published_at: int | None = None
@@ -217,6 +230,7 @@ class MusicBriefList(BaseModel):
 
     id: int
     level: int
+    is_plus: bool = False
     difficulty: DifficultyInfo | None = None
     music_info: MusicMD | None = None
     music_jacket_path: AssetKey
@@ -290,7 +304,7 @@ class MusicListRequest(TimeZoneRequest):
     user_results: dict[
         int, Any
     ]  # {"musicId": int, "musicDifficultyType": str, "musicDifficulty": str, "playResult": str}
-    music_list: list[dict[str, Any]]  # [{"id": int, "difficulty": str}]
+    music_list: list[dict[str, Any]]  # [{"id": int, "difficulty": int, "is_plus": bool, ...}]
     jackets_path_list: dict[int, str]  # {musicId: jacket_path}
     required_difficulties: str
     profile: DetailedProfileCardRequest | None = None
@@ -327,6 +341,7 @@ class PlayProgressCount(BaseModel):
     """
 
     level: int
+    is_plus: bool = False
     total: int = 0
     not_clear: int = 0
     clear: int = 0
@@ -372,6 +387,7 @@ class MusicComboReward(BaseModel):
     """
 
     level: int
+    is_plus: bool = False
     reward: int = 0
 
 

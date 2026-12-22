@@ -76,7 +76,8 @@ def test_chart_font_score_and_prepare_helpers_cover_file_and_fallback_inputs(tmp
         drawer.load_score(request.model_copy(update={"chart_json": None, "sus_path": None}))
 
 
-def test_prepare_chart_render_sets_metadata_style_and_constructor_options(tmp_path, monkeypatch):
+@pytest.mark.parametrize("level", [31, "31+"])
+def test_prepare_chart_render_sets_metadata_style_and_constructor_options(tmp_path, monkeypatch, level):
     style = tmp_path / "style.css"
     style.write_text("note { color: red; }", encoding="utf-8")
     observed = {}
@@ -96,6 +97,7 @@ def test_prepare_chart_render_sets_metadata_style_and_constructor_options(tmp_pa
     request = _chart_request().model_copy(
         update={
             "style_path": "style.css",
+            "play_level": level,
             "skill": True,
             "music_meta": False,
             "target_segment_seconds": 12,
@@ -108,6 +110,7 @@ def test_prepare_chart_render_sets_metadata_style_and_constructor_options(tmp_pa
     assert observed["drawing"]["style_sheet"] == "note { color: red; }"
     assert observed["drawing"]["font_dirs"] == ["fonts"]
     assert observed["meta"]["title"] == "Custom"
+    assert observed["meta"]["playlevel"] == str(level)
     assert observed["meta"]["jacket"].endswith("jacket.png")
 
 

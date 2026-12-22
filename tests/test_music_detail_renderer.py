@@ -164,8 +164,8 @@ def test_music_detail_renderer_defaults_missing_mv_bpm_and_append():
 
 
 def test_music_detail_helpers_cover_default_and_edge_values():
-    assert drawer._music_list_group_order("easy", 5) == (1, 5)
-    assert drawer._music_list_group_order("unknown", 1) == (99, 1)
+    assert drawer._music_list_group_order("easy", 5, False) == (1, 5, False)
+    assert drawer._music_list_group_order("unknown", 1, True) == (99, 1, True)
     assert drawer._ordered_music_detail_leaderboard_keys(None, ("solo",)) == []
     assert drawer._item_at(["first"], 0) == "first"
     assert drawer._item_at(["first"], 5, "missing") == "missing"
@@ -291,3 +291,32 @@ def test_try_render_music_detail_payload_respects_skia_gate(monkeypatch):
     monkeypatch.setattr(drawer, "render_canvas_payload", render)
     assert asyncio.run(drawer.try_render_music_detail_payload("enabled")) is payload
     assert build_calls == ["enabled"]
+
+
+def test_music_plus_levels_stay_aligned_with_the_difficulty_order():
+    info = DifficultyInfo(
+        level=[5, 10, 15, 24, 29, 33],
+        is_plus=[False, False, False, False, True, True],
+        note_count=[100, 200, 300, 500, 900, 1200],
+        has_append=True,
+        order=["easy", "normal", "hard", "expert", "master", "append"],
+    )
+    assert [info.level_text(i) for i in range(6)] == ["5", "10", "15", "24", "29+", "33+"]
+    brief = drawer.MusicBriefList(id=2, level=33, difficulty=info, music_jacket_path="jacket.png")
+    assert drawer._music_brief_difficulty_levels(brief, "master")[-2:] == [("master", "29+"), ("append", "33+")]
+    fallback = brief.model_copy(update={"difficulty": None, "is_plus": True})
+    assert drawer._music_brief_difficulty_levels(fallback, "append") == [("append", "33+")]
+    assert info.model_copy(update={"is_plus": [False]}).level_text(4) == "29"
+
+    renderer = drawer._MusicDetailRenderer(_request(difficulty=info), drawer._MusicDetailAssets(_asset(), {}, None))
+    with drawer.Canvas() as canvas:
+        renderer._draw_standard_difficulty(*renderer._difficulty_order())
+    labels = [item._get_lines()[0] for item in canvas.items[0].items[0].items if isinstance(item, drawer.TextBox)]
+    assert labels == ["5", "10", "15", "24", "29+", "33+"]
+
+
+def test_custom_chart_uses_its_own_plus_label():
+    request = _request(custom_chart_info=CustomChartInfo(score_id="custom", play_level=37, is_plus=True))
+    with drawer.Canvas() as canvas:
+        drawer._draw_custom_chart_difficulty(request, 400, 160)
+    assert canvas.items[0].items[0]._get_lines() == ["37+"]
