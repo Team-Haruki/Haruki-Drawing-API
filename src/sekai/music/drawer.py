@@ -6,8 +6,6 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
-from .model import MusicBriefList
-
 if TYPE_CHECKING:
     from PIL import Image
 
@@ -47,10 +45,12 @@ from .model import (
     BasicMusicRewardsRequest,
     CustomChartInfo,
     DetailMusicRewardsRequest,
+    MusicBriefList,
     MusicBriefListRequest,
     MusicDetailRequest,
     MusicListRequest,
     PlayProgressRequest,
+    format_music_level,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ def _draw_rqd_title(rqd):
         TextBox(rqd.title, style).set_padding(16).set_omit_parent_bg(True).set_bg(roundrect_bg(alpha=80))
 
 
-def _music_list_group_order(diff: str, level: int) -> tuple[int, int]:
+def _music_list_group_order(diff: str, level: int, is_plus: bool) -> tuple[int, int, bool]:
     order = {
         "easy": 1,
         "normal": 2,
@@ -87,7 +87,7 @@ def _music_list_group_order(diff: str, level: int) -> tuple[int, int]:
         "master": 5,
         "append": 6,
     }
-    return (order.get(diff, 99), level)
+    return (order.get(diff, 99), level, is_plus)
 
 
 # =========================== 绘图函数 =========================== #
@@ -252,12 +252,12 @@ def _draw_custom_chart_difficulty(rqd: MusicDetailRequest, width: int, height: i
 
     diff = (info.difficulty or "master").lower()
     diff_color = DIFF_COLORS.get(diff, (80, 80, 80))
-    level = _custom_chart_stat_text(info.play_level)
+    level = format_music_level(info.play_level, info.is_plus)
     note_count = _custom_chart_stat_text(info.note_count)
     with HSplit().set_padding(16).set_sep(14).set_content_align("c").set_item_align("c").set_w(width).set_h(height):
-        TextBox(level, TextStyle(DEFAULT_BOLD_FONT, 34, WHITE)).set_bg(
+        TextBox(level, TextStyle(DEFAULT_BOLD_FONT, 30 if info.is_plus else 34, WHITE), wrap=False).set_bg(
             roundrect_bg(fill=diff_color, radius=16)
-        ).set_size((68, 58)).set_content_align("c").set_overflow("clip")
+        ).set_size((68, 58)).set_content_align("c")
         with VSplit().set_sep(4).set_content_align("c").set_item_align("c"):
             TextBox(
                 diff.upper(),
@@ -346,16 +346,13 @@ async def _build_music_list_canvas(rqd: MusicListRequest) -> Canvas:
     # reference decodes on demand (Canvas.get_img prefetches concurrently).
     jacket_paths = list(rqd.jackets_path_list.values())
 
-    def result_icon_path(play_result):
-        if rqd.play_result_icon_path_map and play_result in rqd.play_result_icon_path_map:
-            return rqd.play_result_icon_path_map[play_result]
-        return RESULT_ASSET_PATH + f"/icon_{play_result}.png"
-
     # Probe only icons that this page uses. Distinct results can share an override;
     # these are immutable metadata refs, not a separate decoded-image/resize cache.
     result_paths = list(
         dict.fromkeys(
-            result_icon_path(result) for music in rqd.music_list if (result := rqd.user_results.get(music["id"]))
+            _music_list_result_icon_path(rqd, result)
+            for music in rqd.music_list
+            if (result := rqd.user_results.get(music["id"]))
         )
     )
     _t0 = time.perf_counter()
@@ -373,15 +370,7 @@ async def _build_music_list_canvas(rqd: MusicListRequest) -> Canvas:
     result_images = dict(zip(result_paths, loaded_results, strict=True))
 
     profile = rqd.profile
-    lv_musics_map = {}
-    for music in rqd.music_list:
-        lv = music["difficulty"]
-        diff = str(music.get("difficulty_type") or rqd.required_difficulties or "").lower()
-        key = (diff, lv)
-        if key not in lv_musics_map:
-            lv_musics_map[key] = []
-        lv_musics_map[key].append(music)
-    lv_musics = sorted(lv_musics_map.items(), key=lambda x: _music_list_group_order(x[0][0], x[0][1]))
+    lv_musics = _group_music_list(rqd)
 
     with Canvas(bg=SEKAI_BLUE_BG).set_padding(BG_PADDING) as canvas:
         with VSplit().set_content_align("lt").set_item_align("lt").set_sep(16):
@@ -392,41 +381,8 @@ async def _build_music_list_canvas(rqd: MusicListRequest) -> Canvas:
                 await get_profile_header(profile.to_profile_card_request())
 
             with VSplit().set_bg(roundrect_bg(alpha=80)).set_padding(16).set_sep(16):
-                for (diff, lv), musics in lv_musics:
-                    musics.sort(key=lambda x: (x["release_at"], x["id"]), reverse=False)
-
-                    # 这里的 filtered_musics 实际上就是传入的所有 musics，因为不需要过滤了
-                    filtered_musics = []
-                    for music in musics:
-                        # 获取游玩结果
-                        music["play_result"] = rqd.user_results.get(music["id"])
-                        filtered_musics.append(music)
-
-                    if not filtered_musics:
-                        continue
-
-                    diff = diff or str(rqd.required_difficulties or "").lower()
-                    diff_color = DIFF_COLORS.get(diff, DIFF_COLORS["master"])
-                    with VSplit().set_bg(roundrect_bg(alpha=80)).set_padding(8).set_item_align("lt").set_sep(8):
-                        lv_text = TextBox(
-                            f"{diff.upper()} {lv}", TextStyle(font=DEFAULT_BOLD_FONT, size=20, color=WHITE)
-                        )
-                        lv_text.set_padding((10, 5)).set_bg(roundrect_bg(fill=diff_color, radius=5))
-
-                        with Grid(col_count=10).set_sep(5):
-                            for music in filtered_musics:
-                                with VSplit().set_sep(2):
-                                    with Frame():
-                                        ImageBox(jackets[music["id"]], size=(64, 64), image_size_mode="fill")
-                                        if music["play_result"]:
-                                            result_img = result_images[result_icon_path(music["play_result"])]
-                                            ImageBox(result_img, size=(16, 16), image_size_mode="fill").set_offset(
-                                                (64 - 10, 64 - 10)
-                                            )
-                                    # 默认始终显示 ID，因为它是列表查询
-                                    TextBox(f"{music['id']}", TextStyle(font=DEFAULT_FONT, size=16, color=BLACK)).set_w(
-                                        64
-                                    )
+                for key, musics in lv_musics:
+                    _draw_music_list_group(rqd, key, musics, jackets, result_images)
 
     add_request_watermark(canvas, rqd)
     return canvas
@@ -500,7 +456,10 @@ async def _build_play_progress_canvas(rqd: PlayProgressRequest) -> Canvas:
 
                         # 难度
                         TextBox(
-                            f"{c.level}", TextStyle(font=DEFAULT_BOLD_FONT, size=font_sz, color=WHITE), overflow="clip"
+                            format_music_level(c.level, c.is_plus),
+                            TextStyle(font=DEFAULT_BOLD_FONT, size=font_sz, color=WHITE),
+                            wrap=False,
+                            overflow="shrink",
                         ).set_bg(roundrect_bg(fill=DIFF_COLORS[rqd.difficulty], radius=16)).set_size(
                             (w, item_h)
                         ).set_content_align("c")
@@ -645,16 +604,18 @@ async def _build_detail_music_rewards_canvas(rqd: DetailMusicRewardsRequest) -> 
                     .set_item_bg(roundrect_bg(alpha=80))
                 ):
                     for diff in ("hard", "expert", "master", "append"):  # 因为go的map是无序的，用这个保证顺序
+                        level_width = 52 if any(item.is_plus for item in rqd.combo_rewards[diff]) else gh
                         with HSplit().set_content_align("lt").set_item_align("lt").set_sep(8).set_padding(16):
                             # 难度
                             with VSplit().set_content_align("lt").set_item_align("lt").set_sep(8):
                                 Spacer(w=gw, h=gh)
                                 for combo_reward in rqd.combo_rewards[diff]:  # slice是有序的，所以不用再排序
                                     TextBox(
-                                        str(combo_reward.level),
+                                        format_music_level(combo_reward.level, combo_reward.is_plus),
                                         TextStyle(DEFAULT_BOLD_FONT, 24, WHITE),
-                                        overflow="clip",
-                                    ).set_size((gh, gh)).set_content_align("c").set_bg(
+                                        wrap=False,
+                                        overflow="shrink",
+                                    ).set_size((level_width, gh)).set_content_align("c").set_bg(
                                         roundrect_bg(fill=DIFF_COLORS[diff], radius=8)
                                     )
                             # 奖励
@@ -773,38 +734,40 @@ async def try_render_basic_music_rewards_payload(rqd: BasicMusicRewardsRequest) 
     return await render_canvas_payload(await _build_basic_music_rewards_canvas(rqd), endpoint="music_rewards_basic")
 
 
-async def _draw_music_list_group(
+def _draw_music_list_group(
     rqd: MusicListRequest,
-    difficulty: str,
-    level: int,
+    key: tuple[str, int, bool],
     musics: list[dict],
     jackets: dict[int, ImageSource],
-    image_loader,
+    result_images: dict[str, ImageSource],
 ) -> None:
     _prepare_music_list_group(rqd, musics)
-    difficulty = difficulty or str(rqd.required_difficulties or "").lower()
+    difficulty, level, is_plus = key
     difficulty_color = DIFF_COLORS.get(difficulty, DIFF_COLORS["master"])
     with VSplit().set_bg(roundrect_bg(alpha=80)).set_padding(8).set_item_align("lt").set_sep(8):
-        level_text = TextBox(f"{difficulty.upper()} {level}", TextStyle(font=DEFAULT_BOLD_FONT, size=20, color=WHITE))
+        level_text = TextBox(
+            f"{difficulty.upper()} {format_music_level(level, is_plus)}",
+            TextStyle(font=DEFAULT_BOLD_FONT, size=20, color=WHITE),
+        )
         level_text.set_padding((10, 5)).set_bg(roundrect_bg(fill=difficulty_color, radius=5))
 
         with Grid(col_count=10).set_sep(5):
             for music in musics:
-                await _draw_music_list_entry(rqd, music, jackets, image_loader)
+                _draw_music_list_entry(rqd, music, jackets, result_images)
 
 
-async def _draw_music_list_entry(
+def _draw_music_list_entry(
     rqd: MusicListRequest,
     music: dict,
     jackets: dict[int, ImageSource],
-    image_loader,
+    result_images: dict[str, ImageSource],
 ) -> None:
     with VSplit().set_sep(2):
         with Frame():
             ImageBox(jackets[music["id"]], size=(64, 64), image_size_mode="fill")
             if play_result := music["play_result"]:
                 result_img_path = _music_list_result_icon_path(rqd, play_result)
-                result_img = await image_loader(ASSETS_BASE_DIR, result_img_path)
+                result_img = result_images[result_img_path]
                 ImageBox(result_img, size=(16, 16), image_size_mode="fill").set_offset((64 - 10, 64 - 10))
         # 默认始终显示 ID，因为它是列表查询
         TextBox(f"{music['id']}", TextStyle(font=DEFAULT_FONT, size=16, color=BLACK)).set_w(64)
@@ -822,13 +785,13 @@ def _prepare_music_list_group(rqd: MusicListRequest, musics: list[dict]) -> None
         music["play_result"] = rqd.user_results.get(music["id"])
 
 
-def _group_music_list(rqd: MusicListRequest) -> list[tuple[tuple[str, int], list[dict]]]:
-    grouped_musics: dict[tuple[str, int], list[dict]] = {}
+def _group_music_list(rqd: MusicListRequest) -> list[tuple[tuple[str, int, bool], list[dict]]]:
+    grouped_musics: dict[tuple[str, int, bool], list[dict]] = {}
     for music in rqd.music_list:
         level = music["difficulty"]
         difficulty = str(music.get("difficulty_type") or rqd.required_difficulties or "").lower()
-        grouped_musics.setdefault((difficulty, level), []).append(music)
-    return sorted(grouped_musics.items(), key=lambda item: _music_list_group_order(item[0][0], item[0][1]))
+        grouped_musics.setdefault((difficulty, level, music.get("is_plus") is True), []).append(music)
+    return sorted(grouped_musics.items(), key=lambda item: _music_list_group_order(*item[0]))
 
 
 async def _load_music_list_jackets(rqd: MusicListRequest, image_loader) -> dict[int, ImageSource]:
@@ -868,7 +831,7 @@ async def _draw_music_brief_row(
 def _draw_music_brief_details(
     music: MusicBriefList,
     release_date: str,
-    difficulty_levels: list[tuple[str, int]],
+    difficulty_levels: list[tuple[str, str]],
 ) -> None:
     with VSplit().set_sep(8).set_content_align("lt").set_item_align("lt"):
         TextBox(
@@ -884,7 +847,7 @@ def _draw_music_brief_details(
         with HSplit().set_sep(8).set_content_align("c").set_item_align("c"):
             for difficulty_name, level in difficulty_levels:
                 TextBox(
-                    str(level),
+                    level,
                     TextStyle(font=DEFAULT_BOLD_FONT, size=18, color=WHITE),
                 ).set_padding((10, 4)).set_bg(roundrect_bg(fill=DIFF_COLORS.get(difficulty_name, BLACK), radius=12))
 
@@ -902,16 +865,20 @@ async def _draw_music_brief_jacket(music: MusicBriefList, jacket: ImageSource | 
 def _music_brief_difficulty_levels(
     music: MusicBriefList,
     required_difficulty: str,
-) -> list[tuple[str, int]]:
+) -> list[tuple[str, str]]:
     if music.difficulty is None:
-        return [(required_difficulty, music.level)] if required_difficulty and music.level else []
+        return (
+            [(required_difficulty, format_music_level(music.level, music.is_plus))]
+            if required_difficulty and music.level
+            else []
+        )
 
     difficulty = music.difficulty
     order = difficulty.order or ["easy", "normal", "hard", "expert", "master"]
-    if difficulty.has_append:
+    if difficulty.has_append and "append" not in order:
         order = [*order, "append"]
     return [
-        (name, difficulty.level[index])
+        (name, difficulty.level_text(index))
         for index, name in enumerate(order)
         if index < len(difficulty.level) and difficulty.level[index]
     ]
@@ -1055,12 +1022,12 @@ class _MusicDetailRenderer:
                     if index >= len(self.rqd.difficulty.level) or self.rqd.difficulty.level[index] is None:
                         continue
                     color = DIFF_COLORS.get(difficulty, (80, 80, 80))
+                    level = self.rqd.difficulty.level_text(index)
                     TextBox(
-                        f"{self.rqd.difficulty.level[index]}",
-                        TextStyle(font=DEFAULT_BOLD_FONT, size=32, color=WHITE),
-                    ).set_bg(roundrect_bg(fill=color, radius=12)).set_size((64, 64)).set_content_align(
-                        "c"
-                    ).set_overflow("clip")
+                        level,
+                        TextStyle(font=DEFAULT_BOLD_FONT, size=28 if level.endswith("+") else 32, color=WHITE),
+                        wrap=False,
+                    ).set_bg(roundrect_bg(fill=color, radius=12)).set_size((64, 64)).set_content_align("c")
                 for index, count in enumerate(self.rqd.difficulty.note_count):
                     if count is None:
                         continue

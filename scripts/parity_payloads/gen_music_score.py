@@ -86,17 +86,17 @@ def _music_by_id() -> dict[int, dict]:
 
 
 @cache
-def _difficulty_map() -> dict[int, dict[str, tuple[int, int]]]:
-    """musicId -> {difficulty: (playLevel, totalNoteCount)} (builder_metadata.go:14-64)."""
-    out: dict[int, dict[str, tuple[int, int]]] = {}
-    for d in MD.get("musicDifficulties"):
-        key = str(d.get("musicDifficulty", "")).strip().lower()
-        out.setdefault(d["musicId"], {})[key] = (d.get("playLevel", 0), d.get("totalNoteCount", 0))
+def _difficulty_map() -> dict[int, dict[str, dict]]:
+    out: dict[int, dict[str, dict]] = {}
+    for row in MD.get("musicDifficulties"):
+        key = str(row.get("musicDifficulty", "")).strip().lower()
+        out.setdefault(row["musicId"], {})[key] = row
     return out
 
 
-def _play_level(music_id: int, diff: str) -> int:
-    return _difficulty_map().get(music_id, {}).get(diff, (0, 0))[0]
+def _play_level(music_id: int, diff: str) -> tuple[int, bool]:
+    row = _difficulty_map().get(music_id, {}).get(diff, {})
+    return row.get("playLevel", 0), row.get("isPlus") is True
 
 
 @cache
@@ -201,19 +201,17 @@ def _display_order(music: dict) -> int:
 
 def _difficulty_info(music_id: int) -> dict:
     diff_map = _difficulty_map().get(music_id, {})
-    levels, notes, order = [], [], []
-    for diff in BASE_DIFF_ORDER:
-        lv, nc = diff_map.get(diff, (0, 0))
-        levels.append(lv)
-        notes.append(nc)
-        order.append(diff)
-    has_append = "append" in diff_map
-    if has_append:
-        lv, nc = diff_map["append"]
-        levels.append(lv)
-        notes.append(nc)
+    order = [*BASE_DIFF_ORDER]
+    if "append" in diff_map:
         order.append("append")
-    return {"level": levels, "note_count": notes, "has_append": has_append, "order": order}
+    rows = [diff_map.get(name, {}) for name in order]
+    return {
+        "level": [row.get("playLevel", 0) for row in rows],
+        "is_plus": [row.get("isPlus") is True for row in rows],
+        "note_count": [row.get("totalNoteCount", 0) for row in rows],
+        "has_append": "append" in diff_map,
+        "order": order,
+    }
 
 
 def _categories(music: dict) -> list[str]:
@@ -618,7 +616,7 @@ def _build_board_row(
     deck_bonus: float,
     play_interval: float,
 ) -> dict | None:
-    level = _play_level(music_id, meta["difficulty"])
+    level, is_plus = _play_level(music_id, meta["difficulty"])
     if level <= 0:
         return None
     solo_skill = _weighted_skill(meta["skill_score_solo"], ordered_skills, skills[0])
@@ -632,6 +630,7 @@ def _build_board_row(
         "music_id": music_id,
         "difficulty": meta["difficulty"],
         "level": level,
+        "is_plus": is_plus,
         "music_title": _display_title(music),
         "music_cover_path": _jacket_path(music["assetbundleName"]),
         "event_rate": meta["event_rate"],
@@ -832,10 +831,12 @@ def gen_music_brief_list() -> str:
     music_list = []
     for music in picked:
         diff_info = _difficulty_info(music["id"])
+        level, is_plus = max(zip(diff_info["level"], diff_info["is_plus"], strict=True))
         music_list.append(
             {
                 "id": music["id"],
-                "level": max(diff_info["level"]),
+                "level": level,
+                "is_plus": is_plus,
                 "music_jacket_path": _jacket_path(music["assetbundleName"]),
                 "music_info": {
                     "id": music["id"],
@@ -875,15 +876,27 @@ def gen_music_list() -> str:
     for music in MD.get("musics"):
         if not _is_visible(music):
             continue
-        level = _play_level(music["id"], diff)
+        level, is_plus = _play_level(music["id"], diff)
         if level == 0:
             continue
         music_list.append(
-            {"id": music["id"], "difficulty": level, "difficulty_type": diff, "release_at": _display_order(music)}
+            {
+                "id": music["id"],
+                "difficulty": level,
+                "is_plus": is_plus,
+                "difficulty_type": diff,
+                "release_at": _display_order(music),
+            }
         )
         jackets[music["id"]] = _jacket_path(music["assetbundleName"])
     music_list.sort(
-        key=lambda e: (DIFFICULTY_ORDER.get(e["difficulty_type"], 99), e["difficulty"], e["release_at"], e["id"])
+        key=lambda e: (
+            DIFFICULTY_ORDER.get(e["difficulty_type"], 99),
+            e["difficulty"],
+            e["is_plus"],
+            e["release_at"],
+            e["id"],
+        )
     )
     body = {
         "user_results": user_results,
@@ -911,14 +924,17 @@ def gen_music_list() -> str:
 def gen_music_progress() -> str:
     diff = "master"
     results = _music_results(diff)
-    count_map: dict[int, dict] = {}
+    count_map: dict[tuple[int, bool], dict] = {}
     for music in MD.get("musics"):
         if not _is_visible(music):
             continue
-        level = _play_level(music["id"], diff)
+        level, is_plus = _play_level(music["id"], diff)
         if level == 0:
             continue
-        entry = count_map.setdefault(level, {"level": level, "total": 0, "not_clear": 0, "clear": 0, "fc": 0, "ap": 0})
+        entry = count_map.setdefault(
+            (level, is_plus),
+            {"level": level, "is_plus": is_plus, "total": 0, "not_clear": 0, "clear": 0, "fc": 0, "ap": 0},
+        )
         entry["total"] += 1
         result = results.get(music["id"], "")
         if result == "ap":
@@ -967,7 +983,7 @@ def _valid_reward_music_ids() -> set[int]:
         if limited and not any(lt["startAt"] <= NOW_MS < lt["endAt"] for lt in limited):
             continue
         diff_map = _difficulty_map().get(music["id"], {})
-        if not any(diff_map.get(d, (0, 0))[0] > 0 for d in [*BASE_DIFF_ORDER, "append"]):
+        if not any(diff_map.get(d, {}).get("playLevel", 0) > 0 for d in [*BASE_DIFF_ORDER, "append"]):
             continue
         result.add(music["id"])
     return result
@@ -981,13 +997,13 @@ def gen_music_rewards_detail() -> str:
         if mid in valid:
             ach_by_music.setdefault(mid, set()).add(item.get("musicAchievementId", 0))
     rank_rewards = 0
-    combo: dict[str, dict[int, int]] = {d: {} for d in _REWARD_DIFFS}
+    combo: dict[str, dict[tuple[int, bool], int]] = {d: {} for d in _REWARD_DIFFS}
     for mid in valid:
         achieved = ach_by_music.get(mid, set())
         rank_rewards += sum(jewel for aid, jewel in _RANK_REWARDS.items() if aid not in achieved)
         for diff in _REWARD_DIFFS:
             level = _play_level(mid, diff)
-            if level == 0:
+            if level[0] == 0:
                 continue
             missing = sum(v for aid, v in _COMBO_REWARDS[diff].items() if aid not in achieved)
             combo[diff][level] = combo[diff].get(level, 0) + missing
@@ -995,9 +1011,9 @@ def gen_music_rewards_detail() -> str:
         "rank_rewards": rank_rewards,
         "combo_rewards": {
             diff: [
-                {"level": level, "reward": combo[diff][level]}
-                for level in sorted(combo[diff])
-                if combo[diff][level] > 0
+                {"level": level, "is_plus": is_plus, "reward": reward}
+                for (level, is_plus), reward in sorted(combo[diff].items())
+                if reward > 0
             ]
             for diff in _REWARD_DIFFS
         },
@@ -1013,7 +1029,7 @@ def gen_music_rewards_detail() -> str:
 def gen_music_rewards_basic() -> str:
     valid = _valid_reward_music_ids()
     music_num = len(valid)
-    append_music_num = sum(1 for mid in valid if _play_level(mid, "append") > 0)
+    append_music_num = sum(1 for mid in valid if _play_level(mid, "append")[0] > 0)
     # userMusicDifficultyClearCounts normally comes from the public profile API (offline
     # unavailable); synthesize the same shape from the suite's own play results.
     clear_by_diff: dict[str, int] = {}
@@ -1311,6 +1327,7 @@ def gen_score_music_board() -> str:
             "music_id": r["music_id"],
             "difficulty": r["difficulty"],
             "level": r["level"],
+            "is_plus": r["is_plus"],
             "music_title": r["music_title"],
             "music_cover_path": r["music_cover_path"],
             "live_type_pt": r[f"{live_type}_pt"],
