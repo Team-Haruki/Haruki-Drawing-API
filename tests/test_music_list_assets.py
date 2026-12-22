@@ -74,4 +74,4 @@ def test_music_list_separates_plus_levels_and_sorts_each_group(monkeypatch):
     )
     canvas = asyncio.run(drawer._build_music_list_canvas(request))
     labels = [item.text for item in _walk_widgets(canvas) if isinstance(item, drawer.TextBox)]
-    assert labels[:7] == ["MASTER 29", "3", "MASTER 29+", "4", "2", "MASTER 30", "1"]
+    assert labels[:8] == ["MASTER 29", "3", "MASTER 29", "+", "4", "2", "MASTER 30", "1"]

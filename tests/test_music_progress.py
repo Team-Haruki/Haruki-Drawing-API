@@ -32,7 +32,8 @@ def test_play_progress_result_counts_keep_their_text_shadows(monkeypatch):
     canvas = asyncio.run(drawer._build_play_progress_canvas(request))
     text_boxes = {item.text: item for item in _walk_widgets(canvas) if isinstance(item, TextBox)}
 
-    assert text_boxes["31+"]._get_lines() == ["31+"]
+    assert text_boxes["31"]._get_lines() == ["31"]
+    assert text_boxes["+"].style.size < text_boxes["31"].style.size
     assert text_boxes["24"].style.use_shadow is False
     assert text_boxes["35"].style.use_shadow is True
     assert text_boxes["29"].style.use_shadow is True
@@ -53,7 +54,8 @@ def test_combo_reward_badges_fit_plus_without_an_ellipsis(monkeypatch):
     ]
     request.combo_rewards["append"] = [MusicComboReward(level=37, is_plus=True, reward=15)]
     canvas = asyncio.run(drawer._build_detail_music_rewards_canvas(request))
-    labels = [item._get_lines() for item in _walk_widgets(canvas) if isinstance(item, TextBox)]
-    assert ["29"] in labels
-    assert ["29+"] in labels
-    assert ["37+"] in labels
+    labels = [item for item in _walk_widgets(canvas) if isinstance(item, TextBox)]
+    assert sum(item._get_lines() == ["29"] for item in labels) == 2
+    marks = [item for item in labels if item.text == "+"]
+    assert [mark.parent.items[0]._get_lines() for mark in marks] == [["29"], ["37"]]
+    assert all(mark._get_lines() == ["+"] for mark in marks)
