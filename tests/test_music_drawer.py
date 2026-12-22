@@ -76,7 +76,7 @@ def test_music_brief_canvas_renders_profile_results_and_all_difficulty_shapes(mo
                 ),
                 play_result="ap",
             ),
-            MusicBriefList(id=2, level=30, music_jacket_path="two.png", play_result="missing"),
+            MusicBriefList(id=2, level=30, is_plus=True, music_jacket_path="two.png", play_result="missing"),
             MusicBriefList(
                 id=3,
                 level=0,

@@ -115,6 +115,7 @@ def test_music_board_canvas_covers_dynamic_column_sets(target, monkeypatch) -> N
         music_id=10,
         difficulty="master",
         level=30,
+        is_plus=True,
         music_title="Test Song",
         music_cover_path="cover.png",
         live_type_pt=123,
