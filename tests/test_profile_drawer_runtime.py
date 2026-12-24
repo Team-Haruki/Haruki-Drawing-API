@@ -341,7 +341,7 @@ async def test_profile_card_modules_cover_absent_complete_and_error_cases(monkey
     assert drawer.process_hide_uid(False, "1234") == "1234"
 
 
-def test_profile_card_notice_mark_is_centred_in_a_round_badge():
+def test_profile_card_notice_mark_is_centred_in_a_round_badge(real_fonts):
     notice = drawer._build_profile_card_error_module(ProfileCardRequest(error_message="partial data"))
     badge, text = notice.items
     style = drawer._CARD_NOTICE_MARK_STYLE
