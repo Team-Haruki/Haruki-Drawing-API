@@ -1322,6 +1322,7 @@ _CARD_ID_STYLE = TextStyle(font=DEFAULT_FONT, size=14, color=_CARD_DIM)
 _CARD_SOURCE_STYLE = TextStyle(font=DEFAULT_BOLD_FONT, size=13, color=_CARD_INK_SOFT)
 _CARD_AGE_STYLE = TextStyle(font=DEFAULT_BOLD_FONT, size=13, color=_CARD_DIM)
 _CARD_NOTICE_STYLE = TextStyle(font=DEFAULT_FONT, size=14, color=(176, 84, 24, 255))
+_CARD_NOTICE_MARK_STYLE = TextStyle(font=DEFAULT_HEAVY_FONT, size=13, color=WHITE)
 _CARD_NOTICE_FILL = (255, 234, 216, 235)
 _CARD_NOTICE_INK = (176, 84, 24, 255)
 _CARD_RANK_CHIP = (58, 140, 220, 255)
@@ -1523,9 +1524,11 @@ def _build_profile_card_error_module(rqd: ProfileCardRequest) -> Widget | None:
         .set_padding((10, 6))
         .set_bg(RoundRectBg(_CARD_NOTICE_FILL, 8, blur_glass=False))
     ) as notice:
-        TextBox("!", TextStyle(font=DEFAULT_HEAVY_FONT, size=13, color=WHITE)).set_padding((7, 1)).set_bg(
-            RoundRectBg(_CARD_NOTICE_INK, 8, blur_glass=False)
-        )
+        mark = _CARD_NOTICE_MARK_STYLE
+        # A 17 px disc, 1 px down: level with the ink of the first text line without making the strip taller.
+        TextBox("!", mark).set_padding((6, 2)).set_text_offset(
+            (0, ink_centered_text_offset_y(mark.font, mark.size, "!", mark.size))
+        ).set_bg(RoundRectBg(_CARD_NOTICE_INK, 8, blur_glass=False)).set_offset((0, 1))
         TextBox(rqd.error_message, _CARD_NOTICE_STYLE, line_count=3, use_real_line_count=True).set_w(width - 64)
     return notice
 
