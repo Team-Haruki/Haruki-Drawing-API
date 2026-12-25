@@ -15,6 +15,11 @@ updates:
     groups:
       uv-minor-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # Only the pixel reference for the tests. The native resize matches 12.x;
+      # three resize tests differ from 13.
+      - dependency-name: pillow
+        versions: [">=13,<14"]
   - package-ecosystem: cargo
     directory: "/rust/haruki_skia_renderer"
     schedule:
