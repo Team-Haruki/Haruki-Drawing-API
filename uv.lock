@@ -387,7 +387,7 @@ wheels = [
 
 [[package]]
 name = "fastapi"
-version = "0.168.3"
+version = "0.168.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "annotated-doc" },
@@ -398,9 +398,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "typing-inspection" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/10/90/26e35edac22d795c259f9c54dc97c28a08b53ec03c35225bfc5426974341/fastapi-0.168.3.tar.gz", hash = "sha256:cf94ae7ed632d1aefcd67c57367eef87550e553be913298775648f731fcc6c02", size = 569014, upload-time = "2026-12-17T21:44:07.009Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/22/6c/d99381b3fdd5762e1bde4242d4a1e104be4c5914f0f1d2acd841febc50ab/fastapi-0.168.4.tar.gz", hash = "sha256:20f79c987662b83fffef28c71b4893335f5019638e05ab99d9da7c836bed107a", size = 569264, upload-time = "2026-12-21T14:34:56.817Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5e/96/f77bb3a0a3fdaa6877bbe4cebf2b9792e495a267c3ded1483fe73f296b58/fastapi-0.168.3-py3-none-any.whl", hash = "sha256:8e53f25ff06f116f30b2478938bce798b8456b2c0ae0d3ef91939ae423226fcb", size = 165471, upload-time = "2026-12-17T21:44:05.508Z" },
+    { url = "https://files.pythonhosted.org/packages/39/36/29dcafbb49f78f9aa9b421c2f3594de4490cff8e69edeb464cdf4ce4b2ae/fastapi-0.168.4-py3-none-any.whl", hash = "sha256:93a769d406576581ac037d6f4b6a16f065b6a010f4749175a11a20506cafaf66", size = 165487, upload-time = "2026-12-21T14:34:55.367Z" },
 ]
 
 [[package]]
@@ -617,7 +617,7 @@ dev = [
     { name = "matplotlib", specifier = ">=3.11.0" },
     { name = "maturin", specifier = ">=1.10.2" },
     { name = "pillow", specifier = ">=12.3.0" },
-    { name = "pilmoji", specifier = "==2.0.5" },
+    { name = "pilmoji", specifier = "==2.0.6" },
     { name = "pytest", specifier = ">=9.1.1" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "ruff", specifier = ">=0.16.3" },
@@ -625,7 +625,7 @@ dev = [
 legacy-renderer = [
     { name = "matplotlib", specifier = ">=3.11.0" },
     { name = "pillow", specifier = ">=12.3.0" },
-    { name = "pilmoji", specifier = "==2.0.5" },
+    { name = "pilmoji", specifier = "==2.0.6" },
 ]
 
 [[package]]
@@ -1037,15 +1037,15 @@ wheels = [
 
 [[package]]
 name = "pilmoji"
-version = "2.0.5"
+version = "2.0.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "emoji" },
     { name = "pillow" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/05/75/e5430da7a99ea66c9b93cdbd66372a010022398887eb3f8fcccb866010ee/pilmoji-2.0.5.tar.gz", hash = "sha256:e038532c97b79b3d55c29f5a6c2b6b627105b8cd1db0c1d2271402b3e4e9be18", size = 11889, upload-time = "2026-01-06T01:33:20.637Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e7/1a/e0ad58a7a80047f90fdbd8bd5d0a43d9c48f21b6ed4a6e32e1eb964fb6cd/pilmoji-2.0.6.tar.gz", hash = "sha256:b69270fdcf9d8ef74ef0b56c26b79b21b78fc1a3565b267fa8d38bf6c58ad97f", size = 15184, upload-time = "2026-12-22T05:05:46.864Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/24/09/2dcc3fa1e0627f95143b61cc2c8a13042f5dcd7e11d1e12b0ba5e205aeca/pilmoji-2.0.5-py3-none-any.whl", hash = "sha256:856ddf827d42d8c8d2a1f879fdc1ae318ffb72435c4adc934be6d3e48376173d", size = 11740, upload-time = "2026-01-29T17:25:35.378Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/ad/7971b6293bd5e0fb016af06301622c0e9e38ef7537b677eb21ad049637f3/pilmoji-2.0.6-py3-none-any.whl", hash = "sha256:9147d5cfd6ea91941621af99cd7e9bd52f561d58ee28e06f41f136a890212a05", size = 12507, upload-time = "2026-12-22T05:05:46.158Z" },
 ]
 
 [[package]]
