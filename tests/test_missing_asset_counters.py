@@ -239,6 +239,25 @@ def test_nested_scopes_restore_the_parent() -> None:
     assert contextvars.copy_context().run(run) == (2, 1, 1)
 
 
+def test_nested_counting_scope_reports_its_own_misses_and_forwards_them() -> None:
+    def run() -> tuple[int, int, int, int]:
+        outer = telemetry.begin_missing_asset_scope()
+        utils.record_missing_asset("vanished")
+        inner = telemetry.begin_nested_missing_asset_scope()
+        clean_inside = telemetry.current_missing_asset_count()  # the outer miss is not this scope's
+        utils.record_missing_asset("vanished")
+        inner_count = telemetry.end_missing_asset_scope(inner)
+        return (
+            clean_inside,
+            inner_count,
+            telemetry.current_missing_asset_count(),
+            telemetry.end_missing_asset_scope(outer),
+        )
+
+    # The request still sees both misses (the X-Haruki-Render-Missing-Assets count must not drop).
+    assert contextvars.copy_context().run(run) == (0, 1, 2, 2)
+
+
 def test_push_and_pop_request_context_manage_the_scope() -> None:
     def run() -> tuple[int, int]:
         tokens = debug.push_request_context("rid", "/x", "POST")

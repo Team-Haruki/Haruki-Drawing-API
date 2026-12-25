@@ -656,10 +656,37 @@ def get_image_asset_signature(base_path: Path, path: AssetKey | None) -> dict[st
 
     return {
         "source_path": path,
-        "resolved_path": full_path_str,
+        "resolved_path": _revision_stable_path(full_path_str),
         "mtime_ns": stat.st_mtime_ns,
         "size": stat.st_size,
     }
+
+
+@lru_cache(maxsize=8)
+def _mirror_root_prefixes(root: str) -> tuple[str, ...]:
+    """``root`` as given and resolved (asset paths come out of `_resolve_asset_path` resolved), each + sep."""
+    return tuple(dict.fromkeys((root + os.sep, str(Path(root).resolve()) + os.sep)))
+
+
+def _revision_stable_path(full_path_str: str) -> str:
+    """``full_path_str`` without the mirror's per-revision directory, for signatures only.
+
+    Mirror files live at ``<mirror_root>/<revision>/<object_key>`` and Cloud publishes a new revision every few
+    hours. Signing the revision made every fragment/payload key built from a mirrored asset change on each
+    publish, although an object the publish did not touch keeps its bytes: the mirror stamps its copy with the
+    remote last-modified time and hard-links it across revisions. ``(object_key, mtime_ns, size)`` is the same
+    proof the mirror's own carry-over trusts (`AssetMirror._carry_by_stat`). Paths outside the mirror (local
+    tree, static images, birthday fallbacks into those) are returned unchanged.
+    """
+    root = getattr(_asset_mirror(), "mirror_root", None)
+    if root is None:
+        return full_path_str
+    for prefix in _mirror_root_prefixes(str(root)):
+        if full_path_str.startswith(prefix):
+            _revision, sep, object_key = full_path_str[len(prefix) :].partition(os.sep)
+            if sep and object_key:
+                return "mirror:" + object_key
+    return full_path_str
 
 
 _ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
@@ -696,6 +723,41 @@ def collect_asset_signatures(base_path: Path, material: Any) -> dict[str, Any]:
 
     walk(material)
     return signatures
+
+
+async def fetch_and_collect_asset_signatures(base_path: Path, material: Any) -> dict[str, Any]:
+    """`collect_asset_signatures`, after fetching every bucket key in ``material`` that is not local yet.
+
+    Keys are signed on the event loop, where the mirror never fetches, so an asset that is still only in the
+    bucket signs as missing. A cache key built from that is stored once, but the next request signs the
+    arrived file and misses again: event/list in production needed a third request per node before an entry
+    hit. Fetching first, in parallel on the asset fetch pool (the fetches the cold render needs anyway),
+    makes the first request's key the one every later request builds, and the factory then loads exactly
+    the files that were signed. A warm material (nothing to fetch) costs no more than the plain collector.
+    """
+    signatures = collect_asset_signatures(base_path, material)
+    cold = [
+        path
+        for path, signature in signatures.items()
+        if isinstance(signature, dict) and signature.get("missing") and _needs_mirror_fetch(base_path, path)
+    ]
+    if not cold:
+        return signatures
+    pool = _asset_fetch_executor()
+    await asyncio.gather(
+        *(run_in_pool(_fetch_asset_quietly, base_path, path, pool=pool, log_slow=False) for path in cold)
+    )
+    for path in cold:
+        signatures[path] = get_image_asset_signature(base_path, path)
+    return signatures
+
+
+def _fetch_asset_quietly(base_path: Path, path: str) -> None:
+    """Pull one bucket key into the mirror; a miss is the loader's to report, not the key builder's."""
+    try:
+        _resolve_and_stat(base_path, path)
+    except (FileNotFoundError, OSError, ValueError):
+        pass
 
 
 def get_composed_image_cached(cache_key: str) -> Image.Image | None:

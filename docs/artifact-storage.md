@@ -513,8 +513,8 @@ The free-threaded smoke workflow runs this as an optional step after the three b
 ## 11. Renderer and asset generations
 
 `GET /cache/identity` returns `{"version":1,"renderer_epoch":"<64 lowercase hex>"}`. If identity cannot be
-computed, it returns HTTP 503 with an empty epoch. The fingerprint includes Python/native renderer contents,
-selected font and local-template contents, and output-affecting settings. Node names, mount locations, pool
+computed, it returns HTTP 503 with an empty epoch. The fingerprint includes Python/native renderer contents
+(`haruki_skia_renderer` and the `pjsekai_scores_rs` chart wheel), selected font and local-template contents, and output-affecting settings. Node names, mount locations, pool
 sizes, cache budgets and timeouts do not participate. Native builds for different architectures can have
 different identities; consumers track each backend and include the backend set in their cache generation.
 

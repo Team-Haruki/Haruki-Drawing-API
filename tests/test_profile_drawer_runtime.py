@@ -8,6 +8,7 @@ import pytest
 
 from src.core.image_payload import EncodedImagePayload
 from src.sekai.base.plot import Canvas, Frame, HSplit, ImageBg, ImageBox, Spacer, VSplit
+from src.sekai.base.text_layout import ink_centered_text_offset_y
 from src.sekai.profile import drawer
 from src.sekai.profile.model import (
     BasicProfile,
@@ -338,3 +339,15 @@ async def test_profile_card_modules_cover_absent_complete_and_error_cases(monkey
 
     assert drawer.process_hide_uid(True, "1234") == "*" * 16
     assert drawer.process_hide_uid(False, "1234") == "1234"
+
+
+def test_profile_card_notice_mark_is_centred_in_a_round_badge(real_fonts):
+    notice = drawer._build_profile_card_error_module(ProfileCardRequest(error_message="partial data"))
+    badge, text = notice.items
+    style = drawer._CARD_NOTICE_MARK_STYLE
+
+    width, height = badge._get_self_size()
+    assert abs(width - height) <= 1
+    assert badge.text_offset_y == ink_centered_text_offset_y(style.font, style.size, "!", style.size)
+    # The badge sits one pixel down and still ends inside the first text line: it never grows the strip.
+    assert height + badge.offset[1] <= text._get_self_size()[1]

@@ -106,6 +106,11 @@ Skia chapter), and every other endpoint re-renders.
 
 `tests/test_asset_signature_cache_key.py` pins both. A new page/fragment cache must satisfy it.
 
+In mirror mode a signature's `resolved_path` is `mirror:<object_key>`, without the revision directory. Cloud publishes a
+new asset revision every few hours and the mirror hard-links each untouched object into it (same mtime, stamped from
+the remote last-modified, same size), so signing the revision directory changed every mirrored key on each publish.
+A re-uploaded object gets a new last-modified and still moves the key, even when its bytes are unchanged.
+
 Resize results are **also** cached in the same general/thumb pool — see `get_img_resized()` and `get_img_resized_long_edge()`. Always prefer these over per-request `dict` caches; the global pool persists across requests.
 
 Sizes are configured in `configs.yaml` under `drawing.*` and exported as `IMAGE_CACHE_SIZE`, `THUMB_CACHE_SIZE`, `COMPOSED_IMAGE_CACHE_SIZE`, with their `*_MAX_BYTES` companions. Setting a size to `0` disables that pool.
@@ -130,7 +135,10 @@ the Skia chapter below — the three caches in the table above are not the whole
 keyed with file signatures like everything else, sized by `custom_profile_glyph_cache_*` /
 `custom_profile_sprite_cache_*`, and unlike the other cache knobs **on by default**: the renderer's 1.5s+ cold path
 *was* these caches dying with each request), plus two that are not caches: `asset_mirror` (the asset mirror's
-counters, `enabled=false` unless `assets.source` is `mirror`) and `missing_assets` (`{"total", "by_reason"}` from
+counters, `enabled=false` unless `assets.source` is `mirror`; its `version_changes` counts only the polled
+process version, so read `request_revision` / `request_revision_changes` for Cloud's per-request
+`X-Haruki-Asset-Revision`, and a `mirror.revision_index_mismatch` log line for a revision the bucket's
+pointers do not add up to) and `missing_assets` (`{"total", "by_reason"}` from
 `src/core/missing_asset_telemetry.py`). The `Painter` disk cache has no
 `stats()` and appears nowhere in `src/core/health.py`; to size it you have to look at the directory.
 
@@ -143,7 +151,11 @@ code and every recorded asset/font signature; TriangleBg fragments additionally 
 hour. A direct subtree (honor badge) uses its complete IR as key material. Asset-backed subtrees and
 native-generated placeholder bytes
 are eligible; arbitrary encoded inputs and Pillow rasters remain ineligible. Placeholder-bearing callers
-must include missing-asset signatures so arrival invalidates the key. Shared dependency stats are reused
+must include missing-asset signatures so arrival invalidates the key. Nothing is stored while the request has
+a missing asset, with one exception: a prepared child canvas (`prepare_cached_canvas`) whose own factory,
+lowering and drawing recorded none is judged in its own nested missing-asset scope
+(`begin_nested_missing_asset_scope`, which still forwards every miss to the request). Before that, one
+unreleased banner made all ~230 event/list entries miss on every request. Shared dependency stats are reused
 only within one IRPainter scene. Pillow-bicubic fragments cache their final resized raster (keyed by
 destination size and filter); other filters keep the natural raster to preserve blend rounding.
 On insertion, the optional native `decode_fragment_rgba` decoder materializes immutable premultiplied
@@ -166,6 +178,13 @@ build that tree. Prepared children must be embedded through CanvasImageBox in th
 request; misuse fails explicitly. Keys include all request/layout/time inputs and missing-asset
 signatures, plus renderer context and code. Natural-size fragments support downstream resizing;
 page time/background/watermark stay outside the entry cache. No separate size/index pool exists.
+Sign a prepared child's key with `await fetch_and_collect_asset_signatures(...)` (event/list, vlive): keys are built
+on the event loop, where an asset still only in the bucket signs as missing; the factory then fetches it, so the next
+request's key differed and every entry with a fresh asset missed twice (event/list in production needed a third
+request per node and revision). The fetching collector pulls those keys first on the asset fetch pool and signs
+what is on disk, so the factory loads exactly the signed files. Do not re-sign after the factory instead: a
+candidate list can select its fallback and then see the preferred file arrive, which would publish the fallback
+under a key that says the preferred one is present.
 
 This is a separate process pool using `composed_image_cache_size`, `composed_image_cache_max_mb` and TTL;
 those knobs now size three independent pools (Pillow composed, honor response, native fragment). Weight is at
@@ -177,8 +196,11 @@ or honor's footer is charged only to Skia and makes the comparison invalid.
 ### Native triangle background tiles
 
 Only a scene's top-level, full-size, untransformed `TriangleBg` may reuse immutable raster tiles.
-The tiles live in their **own** Rust pool, `HARUKI_SKIA_BACKGROUND_CACHE_MB` (default 64; zero disables
-reuse), never in the asset raster pool. They used to share it: the key carries the canvas height and page
+The tiles live in their **own** Rust pool, `HARUKI_SKIA_BACKGROUND_CACHE_MB` (**default 0, i.e. off**; a
+positive value opts in), never in the asset raster pool. It is off because it never paid: in its own 64 MiB
+pool the three production nodes made about 1,100 lookups in 17 hours (2026-12-17/18) and got **0 hits**,
+while the pool sat full (over 1,000 evictions per node). A page must repeat its exact size within the few
+minutes its fractional-hour palette holds. A disabled pool counts no bypasses. The tiles used to share the asset pool: the key carries the canvas height and page
 heights follow their content, so production hit about 1 background in 400 while every miss admitted up to a
 quarter of the asset pool and evicted resized assets that did repeat. Quantising the height would change
 the scatter and every page's pixels, so do not "fix" the hit rate that way. Each tile is at most 512 rows
@@ -423,7 +445,7 @@ PYLIB=$(uv run python -c "import sysconfig; print(sysconfig.get_config_var('LIBD
 RUSTFLAGS="-L $PYLIB -C link-arg=-lpython3.14t" cargo test --release \
   --manifest-path rust/haruki_skia_renderer/Cargo.toml
 
-# Parity sweep over the 84 cases in CASES — the regression gate for ANY rendering change
+# Parity sweep over the 90 cases in CASES — the regression gate for ANY rendering change
 # (12 are custom_profile_card_*: fixtures generated by scripts/parity_payloads/ from
 #  response.json + local masterdata; symbol/stamps have try_render=None and no captured
 #  card yet, so they report no-payload and are not release-required)
@@ -599,9 +621,22 @@ either side can deploy first.
 | `VLiveDetailLive.name` | `short_name` (the caller picks the distinguishing part; no comparison with the group title) |
 | `region_label` (`TimeZoneRequest`, `BasicProfile`), `BasicProfile.account_label` | the raw `region` code (chip/ring colours, assets) |
 | `labels["mysekai.fixture_list.first_craft_badge"]` | `MysekaiFixture.first_craft` (whether the tile gets the ribbon; the label is only its text) |
+| (none: a page layout) | `layout` on `SKRequest` / `CFRequest` / `CSBRequest` / `PlayerTraceRequest` (`rich` draws each player as a ranking row; absent or any other value draws the classic layout) |
 
 `region_display` / `id_with_region` / `region_tag` in `src/sekai/base/timezone.py` draw the label and fall back
 to the upper-cased code. Do not add new comparisons against caller text; add a key.
+
+**The player-centred SK pages have two layouts** (`src/sekai/sk/rich.py`). `layout="rich"` draws a player the
+way the game's ranking list does: rank, leader thumbnail, name, up to three honor plates (as many as fit the
+row) and the score on one row, with the player's frame laid over the row as the horizontal player cell
+(`wrap_with_player_frame`). Query and check room replace their text with these rows; check water meter puts
+the traced player's row and the trace totals (rounds, parking count, parking time) above the heat grid;
+player trace puts one row per charted player above the chart, marked with that player's line colour and
+picked as the chart picks its points (top 100, latest by time). The display data is `RankInfo.profile`
+(query, check room) or the request's `profile` / `profile2` (check water meter, player trace), in the
+profile page's shapes (`leader_image_path`, `honors`, `frame_paths`), and is optional per player: a row
+without it keeps rank, name and score, a broken honor asset drops that plate only. Without `layout` nothing
+changes: the classic layout is pixel-identical to before the field existed, and it ignores the profiles.
 
 **Labels Drawing used to localize itself come from the caller too.** Every request (`TimeZoneRequest`) takes an
 optional `labels` map from a stable label key to display text; `caller_label(request, key, fallback, **slots)`

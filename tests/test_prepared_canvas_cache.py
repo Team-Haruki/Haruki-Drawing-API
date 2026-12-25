@@ -167,6 +167,55 @@ def test_renderer_options_and_font_replacement_invalidate(case, monkeypatch, tmp
     asyncio.run(go())
 
 
+def test_placeholder_in_one_child_does_not_keep_its_clean_sibling_uncached(case):
+    """event/list: one unreleased banner used to make every one of ~230 entries miss on every request."""
+    from src.core.missing_asset_telemetry import (
+        begin_missing_asset_scope,
+        current_missing_asset_count,
+        end_missing_asset_scope,
+    )
+
+    path, pool = case
+    absent = path.parent / "absent.png"
+
+    async def request(calls):
+        async def build(key, source):
+            calls.append(key)
+            image = await get_asset_image_ref(source.parent, source.name)
+            with Canvas(bg=FillBg((0, 0, 0, 0))).set_size((31, 29)) as child:
+                ImageBox(image, size=(31, 29))
+            return child
+
+        async def build_page():
+            clean = await prepare_cached_canvas("clean", lambda: build("clean", path))
+            broken = await prepare_cached_canvas("broken", lambda: build("broken", absent))
+            with Canvas(bg=FillBg((12, 30, 70, 119))).set_size((70, 70)) as page:
+                CanvasImageBox(clean, cache_key="clean")
+                CanvasImageBox(broken, cache_key="broken")
+            return page
+
+        token = begin_missing_asset_scope()
+        try:
+            payload = await renderer.render_canvas_payload(build_page, endpoint="prepared_test", bg_hour=12)
+        finally:
+            missing = end_missing_asset_scope(token)
+        return rgba(payload), missing
+
+    async def go():
+        calls = []
+        first, first_missing = await request(calls)
+        second, second_missing = await request(calls)
+        assert first == second
+        # The request still reports its placeholder, every time.
+        assert first_missing == second_missing == 1
+        assert current_missing_asset_count() == 0
+        # The clean child is stored and reused; the placeholder child is never stored.
+        assert calls == ["clean", "broken", "broken"]
+        assert pool.stats()["entries"] == 1
+
+    asyncio.run(go())
+
+
 def test_factory_failure_resets_context(case):
     async def fail():
         assert current_canvas_preparation() is not None
@@ -195,7 +244,8 @@ def test_event_phase_changes_rebuild_but_footer_remains_outside_fragment(case, m
 
     monkeypatch.setattr(drawer, "_preload_event_entry_assets", load)
     monkeypatch.setattr(drawer, "_build_event_list_entry_canvas", build)
-    monkeypatch.setattr(drawer, "_build_event_list_entry_cache_key", lambda _, phase: phase)
+    monkeypatch.setattr(drawer, "_event_list_entry_key_material", lambda _, phase: {"phase": phase})
+    monkeypatch.setattr(drawer, "_build_event_list_entry_cache_key", lambda _, phase, _signatures: phase)
 
     async def render(time, footer_color):
         async def page():

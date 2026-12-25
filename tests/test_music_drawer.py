@@ -33,9 +33,9 @@ def test_music_brief_helpers_normalize_dates_and_difficulty_levels() -> None:
 
     assert music_drawer._music_brief_release_date(fallback, "Asia/Shanghai") == ""
     assert music_drawer._music_brief_release_date(difficulty, "Asia/Shanghai") == "2024-03-10"
-    assert music_drawer._music_brief_difficulty_levels(fallback, "master") == [("master", 30)]
+    assert music_drawer._music_brief_difficulty_levels(fallback, "master") == [("master", "30")]
     assert music_drawer._music_brief_difficulty_levels(fallback.model_copy(update={"level": 0}), "") == []
-    assert music_drawer._music_brief_difficulty_levels(difficulty, "master") == [("easy", 5), ("append", 7)]
+    assert music_drawer._music_brief_difficulty_levels(difficulty, "master") == [("easy", "5"), ("append", "7")]
 
 
 def test_music_brief_canvas_renders_profile_results_and_all_difficulty_shapes(monkeypatch) -> None:
@@ -76,7 +76,7 @@ def test_music_brief_canvas_renders_profile_results_and_all_difficulty_shapes(mo
                 ),
                 play_result="ap",
             ),
-            MusicBriefList(id=2, level=30, music_jacket_path="two.png", play_result="missing"),
+            MusicBriefList(id=2, level=30, is_plus=True, music_jacket_path="two.png", play_result="missing"),
             MusicBriefList(
                 id=3,
                 level=0,

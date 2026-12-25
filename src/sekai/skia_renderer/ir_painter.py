@@ -28,7 +28,12 @@ import emoji
 if TYPE_CHECKING:
     from PIL import Image
 
-from src.core.missing_asset_telemetry import MISSING_VANISHED, record_missing_asset
+from src.core.missing_asset_telemetry import (
+    MISSING_VANISHED,
+    begin_nested_missing_asset_scope,
+    end_missing_asset_scope,
+    record_missing_asset,
+)
 from src.core.pillow_telemetry import (
     PILLOW_TOUCH_IRPAINTER_MEM_RASTER,
     PILLOW_TOUCH_IRPAINTER_PIL_IMAGE,
@@ -532,22 +537,30 @@ class IRPainter(PaintContext):
             )
         subtree = None
         if fragment is None:
+            # A prepared child whose own preparation was clean is lowered and drawn in its own missing-asset
+            # scope, so the store gate judges this fragment alone, not a placeholder elsewhere in the request.
+            # Its misses still reach the request count. Everything else keeps the request-wide gate.
+            own_scope = begin_nested_missing_asset_scope() if prepared is not None and prepared.clean else None
             try:
-                subtree = lower_canvas_subtree(
-                    canvas, require_asset_backed=require_asset_backed, renderer_options=options
-                )
-            except NativeSubtreeError as exc:
-                raise SkiaUnsupported(str(exc)) from exc
-            if lookup_key is not None:
-                fragment = fragment_cache.render_cached_native_fragment(
-                    subtree,
-                    cache_key or lookup_key,
-                    lookup_key=lookup_key,
-                    bg_hour=self._bg_hour,
-                    isolate=True,
-                    raster_size=raster_size,
-                    sampling=fragment_sampling,
-                )
+                try:
+                    subtree = lower_canvas_subtree(
+                        canvas, require_asset_backed=require_asset_backed, renderer_options=options
+                    )
+                except NativeSubtreeError as exc:
+                    raise SkiaUnsupported(str(exc)) from exc
+                if lookup_key is not None:
+                    fragment = fragment_cache.render_cached_native_fragment(
+                        subtree,
+                        cache_key or lookup_key,
+                        lookup_key=lookup_key,
+                        bg_hour=self._bg_hour,
+                        isolate=True,
+                        raster_size=raster_size,
+                        sampling=fragment_sampling,
+                    )
+            finally:
+                if own_scope is not None:
+                    end_missing_asset_scope(own_scope)
         natural_size = fragment.size if fragment is not None else subtree.size
 
         destination_size = natural_size if size is None else size

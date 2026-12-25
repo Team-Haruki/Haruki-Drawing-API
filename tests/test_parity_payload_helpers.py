@@ -160,7 +160,7 @@ def test_ordered_board_skills_applies_strategy_without_mutating_input(strategy: 
 
 
 def test_build_board_row_populates_each_live_type(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(gen_music_score, "_play_level", lambda _music_id, _difficulty: 30)
+    monkeypatch.setattr(gen_music_score, "_play_level", lambda _music_id, _difficulty: (30, True))
     monkeypatch.setattr(gen_music_score, "_display_title", lambda _music: "Display title")
     monkeypatch.setattr(gen_music_score, "_jacket_path", lambda _name: "cover.png")
     skills = [1.0] * 5
@@ -180,11 +180,13 @@ def test_build_board_row_populates_each_live_type(monkeypatch: pytest.MonkeyPatc
     row = gen_music_score._build_board_row(1, {"assetbundleName": "jacket"}, meta, skills, skills, 300_000, 400.0, 28.0)
 
     assert row is not None
+    assert row["level"] == 30
+    assert row["is_plus"] is True
     assert row["music_title"] == "Display title"
     assert row["music_cover_path"] == "cover.png"
     assert row["tps"] == 2.0
     assert {"solo_score", "auto_score", "multi_score"} <= row.keys()
-    monkeypatch.setattr(gen_music_score, "_play_level", lambda _music_id, _difficulty: 0)
+    monkeypatch.setattr(gen_music_score, "_play_level", lambda _music_id, _difficulty: (0, False))
     assert (
         gen_music_score._build_board_row(1, {"assetbundleName": "jacket"}, meta, skills, skills, 300_000, 400.0, 28.0)
         is None
@@ -591,3 +593,18 @@ def test_card_event_bonus_combines_best_matching_deck_and_card_bonus(monkeypatch
     assert gen_deck_event._card_event_bonus(card, 7) == 35.0
 
     gen_deck_event._gcu_by_id.cache_clear()
+
+
+def test_music_payloads_preserve_master_and_append_levels(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = {
+        "master": {"playLevel": 29, "isPlus": True, "totalNoteCount": 898},
+        "append": {"playLevel": 31, "isPlus": True, "totalNoteCount": 1159},
+        "expert": {"playLevel": 25, "totalNoteCount": 726},
+    }
+    monkeypatch.setattr(gen_music_score, "_difficulty_map", lambda: {134: rows})
+    assert gen_music_score._play_level(134, "expert") == (25, False)
+    assert gen_music_score._play_level(134, "master") == (29, True)
+    info = gen_music_score._difficulty_info(134)
+    assert info["level"] == [0, 0, 0, 25, 29, 31]
+    assert info["is_plus"] == [False, False, False, False, True, True]
+    assert info["note_count"][-2:] == [898, 1159]
