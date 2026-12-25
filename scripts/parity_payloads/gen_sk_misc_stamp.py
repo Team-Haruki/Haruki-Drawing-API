@@ -19,6 +19,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_HERE.parents[1]))
 import common
+import gen_profile
 
 from src.sekai.misc.model import (
     AliasListRequest,
@@ -573,6 +574,101 @@ def gen_sk_check_room_multi() -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# rich layout (query / check room): the classic bodies plus what Cloud adds for ``layout=rich``.
+# The tracker's profile block is synthesized from the suite fixture: leader cards walk the owned
+# cards, honor plates walk the owned honors in triples, every second player wears a player frame.
+# ---------------------------------------------------------------------------
+
+
+def _rich_player_profile(index: int) -> dict:
+    suite = common.load_suite()
+    cards = [
+        card
+        for card in suite.get("userCards") or []
+        if str(common.MD.card_by_id().get(card["cardId"], {}).get("assetbundleName", "")).strip()
+    ]
+    card = cards[(index * 37) % len(cards)]
+    bundle = common.MD.card_by_id()[card["cardId"]]["assetbundleName"]
+    art = "after_training" if str(card.get("defaultImage", "")).lower() == "special_training" else "normal"
+    profile: dict = {"leader_image_path": common.ASSETS.region_asset(f"thumbnail/chara/{bundle}_{art}.png")}
+
+    owned = [(item.get("honorId", 0), item.get("level", 0)) for item in suite.get("userHonors") or []]
+    picks = [owned[(index * 5 + slot * 11) % len(owned)] for slot in range(3)]
+    bonds = [(item["bondsHonorId"], item.get("level", 1)) for item in suite.get("userBondsHonors") or []]
+    if bonds and index % 3 == 1:
+        picks[1] = bonds[index % len(bonds)]
+    honors = []
+    for slot, (honor_id, level) in enumerate(picks[: 3 if index % 4 else 2]):
+        request = gen_profile.build_honor_request(honor_id, level, is_main=slot == 0)
+        if request:
+            honors.append(request)
+    profile["honors"] = honors
+
+    if index % 2 == 0:
+        frames = common.MD.get("playerFrames")
+        frame = frames[(index * 7) % len(frames)]
+        group = next(g for g in common.MD.get("playerFrameGroups") if g["id"] == frame["playerFrameGroupId"])
+        base = f"player_frame/{group['assetbundleName']}/{frame['id']}"
+        # Drawing lays a ranking row out as the horizontal cell and derives every sprite of that cell
+        # from these bundle directories, so the whole horizontal set goes into the asset manifest.
+        root = common.ASSETS.region_asset(f"{base}/horizontal/frame_base.png").rsplit("/horizontal/", 1)[0]
+        for part in ("centertop", "leftbottom", "lefttop", "rightbottom", "righttop"):
+            common.ASSETS.region_asset(f"{base}/horizontal/frame_{part}.png")
+        profile["frame_paths"] = {
+            "base": f"{root}/horizontal/frame_base.png",
+            "centertop": f"{root}/vertical/frame_centertop.png",
+            "leftbottom": f"{root}/vertical/frame_leftbottom.png",
+            "lefttop": f"{root}/horizontal/frame_lefttop.png",
+            "rightbottom": f"{root}/horizontal/frame_rightbottom.png",
+            "righttop": f"{root}/horizontal/frame_righttop.png",
+        }
+    return profile
+
+
+def _with_rich_layout(body: dict, *, limit: int | None = None, offset: int = 0, bare: tuple[int, ...] = ()) -> dict:
+    """``layout=rich`` plus a profile per listed rank; ``bare`` rows keep none (an untracked player)."""
+    body["layout"] = "rich"
+    if limit is not None:
+        body["ranks"] = body["ranks"][:limit]
+    for index, rank in enumerate(body["ranks"]):
+        if index not in bare:
+            rank["profile"] = _rich_player_profile(index + offset)
+    return body
+
+
+def gen_sk_query_rich() -> dict:
+    """The top of the WL-chapter query as ranking rows; the sixth player has no tracked profile."""
+    return _with_rich_layout(gen_sk_query(), limit=8, bare=(5,))
+
+
+def gen_sk_check_room_rich() -> dict:
+    """/cf for one player: the row, both neighbours and the six figures."""
+    return _with_rich_layout(gen_sk_check_room())
+
+
+def gen_sk_check_room_multi_rich() -> dict:
+    """/cfl for the first four rooms: one card per player."""
+    return _with_rich_layout(gen_sk_check_room_multi(), limit=4, offset=7)
+
+
+def gen_sk_csb_rich() -> dict:
+    """/csb with the traced player's row and trace totals above the heat grid; the player wears a frame."""
+    body = gen_sk_csb()
+    body["layout"] = "rich"
+    body["profile"] = _rich_player_profile(2)
+    return body
+
+
+def gen_sk_player_trace_rich() -> dict:
+    """/ptr for two players: one framed row per player above the chart, the second without a frame."""
+    body = gen_sk_player_trace()
+    body["layout"] = "rich"
+    body["profile"] = _rich_player_profile(4)
+    body["profile2"] = _rich_player_profile(1)
+    return body
+
+
 def _csb_body(name: str, breaks: list[tuple[int, int]], seed: int, *, round_pt: tuple[int, int], rank_end: int) -> dict:
     rng = FixtureRng(seed)
     meta = event_meta(EVENT_ID)
@@ -1070,11 +1166,16 @@ ENDPOINTS = [
     ("sk_query", SKRequest, gen_sk_query),
     ("sk_check_room", CFRequest, gen_sk_check_room),
     ("sk_check_room_multi", CFRequest, gen_sk_check_room_multi),
+    ("sk_query_rich", SKRequest, gen_sk_query_rich),
+    ("sk_check_room_rich", CFRequest, gen_sk_check_room_rich),
+    ("sk_check_room_multi_rich", CFRequest, gen_sk_check_room_multi_rich),
     ("sk_csb", CSBRequest, gen_sk_csb),
     ("sk_csb_large", CSBRequest, gen_sk_csb_large),
+    ("sk_csb_rich", CSBRequest, gen_sk_csb_rich),
     ("sk_speed", SpeedRequest, gen_sk_speed),
     ("sk_speed_daily", SpeedRequest, gen_sk_speed_daily),
     ("sk_player_trace", PlayerTraceRequest, gen_sk_player_trace),
+    ("sk_player_trace_rich", PlayerTraceRequest, gen_sk_player_trace_rich),
     ("sk_rank_trace", RankTraceRequest, gen_sk_rank_trace),
     ("sk_winrate", WinRateRequest, gen_sk_winrate),
     ("misc_alias_list", AliasListRequest, gen_misc_alias_list),

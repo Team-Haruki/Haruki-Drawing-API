@@ -39,7 +39,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from src.assets.keymap import AssetKeyMap, MappedAsset
-from src.assets.request_context import current_asset_revision
+from src.assets.request_context import current_asset_revision, request_revision_stats
 from src.assets.revision_index import (
     POINTER_MAX_BYTES,
     REGIONS,
@@ -624,12 +624,28 @@ class AssetMirror:
         pointers = await asyncio.wait_for(asyncio.gather(*(region_pointer(region) for region in REGIONS)), budget)
         regions = dict(pointer for pointer in pointers if pointer is not None)
         if not regions:
+            self._log_index_mismatch(version, "")
             return None
         index = RevisionIndex.build(regions)
         if index.revision != version:
+            self._log_index_mismatch(version, index.revision, regions)
             return None
         self._write_sidecar(index)
         return index
+
+    def _log_index_mismatch(self, version: str, bucket_revision: str, regions: dict[str, Any] | None = None) -> None:
+        """Say once per revision why its inventory could not be proven (it used to fail silently).
+
+        A Cloud that published a digest over only the regions it managed to load (its startup refresh
+        failed for some) asks for a revision the bucket's five pointers never add up to.
+        """
+        if self._error_log.first(f"index:{version}"):
+            logger.info(
+                "mirror.revision_index_mismatch version=%s bucket_revision=%s bucket_regions=%s",
+                version,
+                bucket_revision or "-",
+                ",".join(sorted(regions)) if regions else "-",
+            )
 
     def _index_built(self, version: str, future: concurrent.futures.Future[RevisionIndex | None]) -> None:
         with self._index_lock:
@@ -881,7 +897,7 @@ class AssetMirror:
         self._error_log.clear()
 
     def stats_snapshot(self) -> dict[str, Any]:
-        return self.stats.snapshot()
+        return {**self.stats.snapshot(), **request_revision_stats()}
 
 
 class NullMirror:
@@ -917,7 +933,7 @@ class NullMirror:
         return None
 
     def stats_snapshot(self) -> dict[str, Any]:
-        return self.stats.snapshot()
+        return {**self.stats.snapshot(), **request_revision_stats()}
 
 
 # ---------------------------------------------------------------------- process-wide accessor

@@ -498,7 +498,8 @@ def test_tmp_native_layout_character_preserves_mesh_metrics_and_whitespace_state
     assert advance == 30.0
     assert (ascender, descender, visible) == (12.0, -3.0, 1)
     assert info.x_advance == 31.0
-    assert info.glyph_origin_x == pytest.approx(12.5)
+    # TMP's monoAdvance centres the inked glyph on the cell: 10 + 10 / 2 - (4 / 2 + -1).
+    assert info.glyph_origin_x == pytest.approx(14.0)
     assert info.baseline == -2.0
     assert info.visible
     assert info.sdf_scale == 0.5

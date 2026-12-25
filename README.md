@@ -46,6 +46,8 @@ Compose 默认把 `./data` 挂载到容器内 `/pjskdata/Data`，并把 `configs
 
 公开仓库中的 `src/sekai/mysekai/drawer.py` 与 `src/sekai/mysekai/content_drawer.py`（商店 / 一键采集 / 期间蓝图）只是接口占位文件。生产环境必须将真实实现分别 bind-mount 到同一路径；不要把 `drawer.real.py`、`content_drawer.real.py` 复制进镜像或提交到仓库。
 
+`POST /api/pjsk/mysekai/convert-recipes` 为公开的转换器配方绘图接口，使用 native Skia 渲染单张分类配方图，无需私有 drawer。调用方提供配方、投入与产出素材路径、数量、耗时和等级要求；图片按原始 `category_key` 分组，显示调用方本地化的 `category`，并根据配方数量自动调整为 1～6 列。
+
 Docker 构建前必须在 `docker/skia-wheels/` 放入且只放入一个匹配目标平台的 wheel。构建检查原生能力、实际编解码及生产依赖树，Pillow、Matplotlib、Pilmoji 均不得存在。镜像按变化频率分层（系统包 → 解释器 → 第三方依赖 → 渲染器 wheel → 应用代码），只改版本号的发布只会新增顶部几层。CI 在 GitHub 托管 runner 上每个 commit 只构建一次 wheel，通过 ABI、能力握手和原生编解码检查后用于测试和 main 镜像；打标签只把该 commit 的 main 镜像重打标签。
 
 ## 运维端点
@@ -56,7 +58,7 @@ Docker 构建前必须在 `docker/skia-wheels/` 放入且只放入一个匹配�
 - `GET /render-stats`：各端点的 Skia、回退、禁用和错误计数；`artifacts` 字段是制品上传/索引计数
 
 
-所有绘图端点都经由异步出口 `encoded_image_payload_to_response`（`src/core/utils.py`）返回**单条响应 body**：默认是图片字节；请求带 `X-Haruki-Artifact: 1` 及合法缓存指令且存储开启时，改为上传对象存储并返回 `artifact_ref` JSON（失败时回退图片字节并加 `X-Haruki-Artifact-Degraded: 1`）。`X-Haruki-Cache-Store: 0` 再加 `X-Haruki-Artifact-Mode: store-ref` 时只上传、不写索引，返回 `index_written: false` 的 ref，由调用方记录索引行（见 `docs/artifact-storage.md` §12）。每个响应都带 `X-Haruki-Node`。
+所有绘图端点都经由异步出口 `encoded_image_payload_to_response`（`src/core/utils.py`）返回**单条响应 body**：默认是图片字节；请求带 `X-Haruki-Artifact: 1` 及合法缓存指令且存储开启时，改为上传对象存储并返回 `artifact_ref` JSON（失败时回退图片字节并加 `X-Haruki-Artifact-Degraded: 1`）。`X-Haruki-Cache-Store: 0` 再加 `X-Haruki-Artifact-Mode: store-ref` 时只上传、不写索引，返回 `index_written: false` 的 ref，由调用方记录索引行（见 `docs/artifact-storage.md` §12）；`X-Haruki-Cache-Store: 1` 加 `X-Haruki-Artifact-Mode: cache-ref` 时同样只上传，可缓存渲染的两行索引都由调用方写入（§13；缺素材或渲染器纪元不符时仍按 `store0` 返回字节）。每个响应都带 `X-Haruki-Node`。
 
 请求体可以用 zstd 压缩：每个响应都带 `Accept-Encoding: zstd`（RFC 7694），Cloud 只在看到这个声明后才对该节点发送 `Content-Encoding: zstd` 的 JSON 请求体，所以新旧节点可以混跑。解码在最外层中间件（`src/core/content_encoding.py`）完成，日志、缓存指令和渲染都只看到明文 JSON；解码后与压缩体都受 `HARUKI_SERVER__MAX_DECODED_BODY_BYTES`（默认 64 MiB）限制，超出返回 413，帧损坏返回 400，其他编码返回 415。响应（图片或 `artifact_ref`）不压缩。
 

@@ -19,11 +19,10 @@ DIFFICULTY = "expert"
 
 def generate() -> list[str]:
     music = next(m for m in common.MD.get("musics") if m["id"] == MUSIC_ID)
-    play_level = next(
-        d["playLevel"]
-        for d in common.MD.get("musicDifficulties")
-        if d["musicId"] == MUSIC_ID and d["musicDifficulty"] == DIFFICULTY
+    chart = next(
+        d for d in common.MD.get("musicDifficulties") if d["musicId"] == MUSIC_ID and d["musicDifficulty"] == DIFFICULTY
     )
+    play_level = chart["playLevel"]
     abn = music["assetbundleName"]
     composer = (music.get("composer") or "").strip()
     arranger = (music.get("arranger") or "").strip()
@@ -33,7 +32,7 @@ def generate() -> list[str]:
         "title": music["title"],
         "artist": artist,
         "difficulty": DIFFICULTY,
-        "play_level": play_level,
+        "play_level": f"{play_level}+" if chart.get("isPlus") else play_level,
         "skill": False,
         "jacket_path": common.ASSETS.region_asset(f"music/jacket/{abn}/{abn}.png"),
         "sus_path": common.ASSETS.region_asset(f"music/music_score/{MUSIC_ID:04d}_01/{DIFFICULTY}.txt"),

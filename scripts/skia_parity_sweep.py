@@ -260,6 +260,15 @@ CASES: tuple[Case, ...] = (
         "MysekaiHousingCompetitionRequest",
         drawer="src.sekai.mysekai.housing_drawer",
     ),
+    Case(
+        name="mysekai_convert_recipes",
+        drawer="src.sekai.mysekai.convert_drawer",
+        compose="compose_mysekai_convert_recipes_image",
+        model_module="src.sekai.mysekai.convert_model",
+        model_cls="MysekaiConvertRecipesRequest",
+        try_render="try_render_mysekai_convert_recipes_payload",
+        budget=PARITY_BUDGETS.get("mysekai_convert_recipes"),
+    ),
     # JP 7.0.0 views (private content_drawer.real.py): shop / bulk harvest / blueprint term tabs.
     _case("mysekai_shop", "mysekai", "mysekai_shop", "MysekaiShopRequest", drawer=MYSEKAI_CONTENT_REAL),
     _case(
@@ -406,11 +415,17 @@ CASES: tuple[Case, ...] = (
     _case("sk_query", "sk", "sk", "SKRequest"),
     _case("sk_check_room", "sk", "cf", "CFRequest"),
     _case("sk_check_room_multi", "sk", "cf", "CFRequest"),
+    # layout=rich: ranking rows with leader thumbnail, honor plates and the horizontal player frame
+    _case("sk_query_rich", "sk", "sk", "SKRequest"),
+    _case("sk_check_room_rich", "sk", "cf", "CFRequest"),
+    _case("sk_check_room_multi_rich", "sk", "cf", "CFRequest"),
     _case("sk_csb", "sk", "csb", "CSBRequest"),
     _case("sk_csb_large", "sk", "csb", "CSBRequest"),
+    _case("sk_csb_rich", "sk", "csb", "CSBRequest"),
     _case("sk_speed", "sk", "sks", "SpeedRequest"),
     _case("sk_speed_daily", "sk", "sks", "SpeedRequest"),
     _case("sk_player_trace", "sk", "player_trace", "PlayerTraceRequest"),
+    _case("sk_player_trace_rich", "sk", "player_trace", "PlayerTraceRequest"),
     _case("sk_rank_trace", "sk", "rank_trace", "RankTraceRequest"),
     _case("sk_winrate", "sk", "winrate_predict", "WinRateRequest"),
     # ---- stamp ----

@@ -104,6 +104,12 @@ def test_music_meta_canvas_renders_skill_breakdown(monkeypatch) -> None:
     assert image.height > 0
 
 
+def _walk_widgets(widget):
+    yield widget
+    for child in getattr(widget, "items", []):
+        yield from _walk_widgets(child)
+
+
 @pytest.mark.parametrize("target", ["score", "pt", "pt/time", "time"])
 def test_music_board_canvas_covers_dynamic_column_sets(target, monkeypatch) -> None:
     async def fake_image_loader(_base_dir, _path):
@@ -115,6 +121,7 @@ def test_music_board_canvas_covers_dynamic_column_sets(target, monkeypatch) -> N
         music_id=10,
         difficulty="master",
         level=30,
+        is_plus=True,
         music_title="Test Song",
         music_cover_path="cover.png",
         live_type_pt=123,
@@ -135,11 +142,18 @@ def test_music_board_canvas_covers_dynamic_column_sets(target, monkeypatch) -> N
         total_page=1,
         title_text="Music Board",
         description="Description",
-        items=[item],
+        items=[item, item.model_copy(update={"is_plus": False, "rank": 2, "music_id": 11})],
         spec_mid_diffs=[(10, "master")],
     )
 
     canvas = asyncio.run(score_drawer._build_music_board_canvas(request))
+    header = next(
+        item for item in _walk_widgets(canvas) if isinstance(item, score_drawer.TextBox) and item.text == "难度"
+    )
+    _, raised, plain = header.parent.items
+    assert [part.text for part in raised.items] == ["30", "+"]
+    assert plain.text == "30"
+
     image = asyncio.run(canvas.get_img())
 
     assert image.width > 0

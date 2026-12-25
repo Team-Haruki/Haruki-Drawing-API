@@ -26,7 +26,11 @@ jobs:
   # the smoke job are written here; the old workflow steps live in scripts/ci/.
   renderer:
     name: Skia renderer wheel
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: the wheel links against the runner's glibc and must load in the
+    # debian:trixie-slim runtime image (glibc 2.41). ubuntu-latest moved to 26.04 (glibc 2.43) in
+    # 2026-11 and its wheel failed the image's import check with `GLIBC_2.43' not found`. Move this
+    # pin only to a runner whose glibc is <= the runtime image's.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,7 +42,7 @@ jobs:
       - uses: seiunx-dev/ci-templates/actions/setup-rust@v1
         with:
           working-directory: rust/haruki_skia_renderer # stable, as before
-          cache-key: skia-renderer
+          cache-key: skia-renderer-ubuntu-24.04 # objects built on another glibc must not be reused
           cache-workspaces: |
             rust/haruki_skia_renderer -> target
             rust/haruki_skia_renderer -> target-test
@@ -79,7 +83,7 @@ jobs:
   smoke:
     name: Free-threaded smoke
     needs: [renderer]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # the oldest glibc the wheel targets, same runner as the build
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,7 +92,7 @@ jobs:
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: renderer-wheel
           path: ci-artifacts
@@ -160,7 +164,7 @@ jobs:
       contents: read
       packages: write
       pull-requests: read
-    uses: seiunx-dev/ci-templates/.github/workflows/docker.yml@v1
+    uses: seiunx-dev/ci-templates/.github/workflows/docker.yml@9ce637dab44626a8009b99fbca3b6ed34a23b6eb
     with:
       defer-moving-tags: true # push :sha-* right away; :main moves after CI OK (docker-tags)
       artifact-name: renderer-wheel
@@ -168,6 +172,8 @@ jobs:
       version-build-arg: VERSION
       cache-backend: registry # tag-scoped gha caches were never reusable
       cache-mode: max
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
   workflows:
     name: Workflow lint

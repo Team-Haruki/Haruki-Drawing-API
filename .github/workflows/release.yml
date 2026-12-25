@@ -1,6 +1,6 @@
 name: Release
-# Tags re-tag the image built from main (no third wheel build, no cold docker build).
-# The image label keeps the main build's version (main-<sha7>): imagetools cannot relabel.
+# Promote the main image when available. A cold fallback builds its own wheel.
+# Only promotion preserves the main image label (main-<sha7>).
 
 on:
   push:
@@ -32,8 +32,25 @@ jobs:
       contents: read
       packages: write
       pull-requests: read
-    uses: seiunx-dev/ci-templates/.github/workflows/docker.yml@v1
+    uses: seiunx-dev/ci-templates/.github/workflows/docker.yml@9ce637dab44626a8009b99fbca3b6ed34a23b6eb
     with:
       promote-on-tag: true
+      # Only a missing SHA image needs a wheel. Match CI's glibc floor and
+      # build from this checkout even when the short-lived CI artifact expired.
+      runs-on: ubuntu-24.04
+      timeout-minutes: 60
+      version-build-arg: VERSION
+      prepare-command: |
+        set -euo pipefail
+        echo "::notice::GHCR promotion unavailable. Rebuilding the renderer wheel from the tagged commit."
+        echo "Cold build. CI OK covers the original wheel. This replacement runs the renderer tests and Dockerfile smoke checks only." >> "$GITHUB_STEP_SUMMARY"
+        sudo apt-get update
+        sudo apt-get install -y clang libclang-dev ninja-build libfontconfig1-dev libfreetype-dev
+        python3 -m venv "$RUNNER_TEMP/renderer-tools"
+        export PATH="$RUNNER_TEMP/renderer-tools/bin:$PATH"
+        python -m pip install 'uv==0.13.4'
+        ./scripts/ci/build-renderer.sh docker/skia-wheels
       latest: auto # :latest only for the highest stable semver tag
       extra-tags: type=ref,event=tag # keep the :vX.Y.Z tag the old docker.yml published (next to :X.Y.Z)
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

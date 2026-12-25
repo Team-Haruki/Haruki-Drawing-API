@@ -9,13 +9,20 @@ from __future__ import annotations
 from collections.abc import Callable
 import contextvars
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 import threading
+from typing import Any
+
+logger = logging.getLogger("src.assets.request_context")
 
 _revision: contextvars.ContextVar[str | None] = contextvars.ContextVar("asset_revision", default=None)
 _lock = threading.Lock()
 _active: dict[str, int] = {}
 _latest = ""
+# Times the latest non-empty request revision moved to a different one. The mirror's own
+# `version_changes` only counts the polled process version, which a Cloud-driven deployment never moves.
+_latest_changes = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,12 +32,18 @@ class AssetRevisionToken:
 
 
 def begin_asset_revision(revision: str) -> AssetRevisionToken:
-    global _latest
+    global _latest, _latest_changes
     token = _revision.set(revision)
+    previous = ""
     with _lock:
         _active[revision] = _active.get(revision, 0) + 1
-        if revision:
+        if revision and revision != _latest:
+            previous = _latest
+            if previous:
+                _latest_changes += 1
             _latest = revision
+    if previous:
+        logger.info("asset_revision.changed from=%s to=%s", previous, revision)
     return AssetRevisionToken(token, revision)
 
 
@@ -55,6 +68,12 @@ def has_asset_revision_scope() -> bool:
 def latest_asset_revision() -> str:
     with _lock:
         return _latest
+
+
+def request_revision_stats() -> dict[str, Any]:
+    """The latest request revision and how often it has moved, for `/cache/stats`."""
+    with _lock:
+        return {"request_revision": _latest, "request_revision_changes": _latest_changes}
 
 
 def active_asset_revisions() -> set[str]:

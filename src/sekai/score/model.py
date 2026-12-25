@@ -184,6 +184,7 @@ class MusicBoardItem(BaseModel):
     music_id: int
     difficulty: str
     level: int
+    is_plus: bool = False
     music_title: str
     music_cover_path: str
     live_type_pt: float | None = None

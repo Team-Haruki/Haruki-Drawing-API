@@ -27,6 +27,7 @@ from src.sekai.base.timezone import caller_label, format_user_time, request_now
 from src.sekai.base.utils import (
     build_rendered_image_cache_key,
     collect_asset_signatures,
+    fetch_and_collect_asset_signatures,
     get_asset_image_ref,
     get_readable_timedelta,
 )
@@ -149,14 +150,17 @@ def _build_vlive_entry_cache_key(
     *,
     time_texts: tuple[str, str, str] | None = None,
     type_label: str | None = None,
+    asset_signatures: dict | None = None,
 ) -> str:
     material = vlive.model_dump(mode="json")
     if type_label is None:
         type_label = vlive_type_label(vlive.virtual_live_type)
+    if asset_signatures is None:
+        asset_signatures = collect_asset_signatures(ASSETS_BASE_DIR, material)
     return build_rendered_image_cache_key(
         "vlive_list_entry",
         material,
-        asset_signatures=collect_asset_signatures(ASSETS_BASE_DIR, material),
+        asset_signatures=asset_signatures,
         extra={
             "time_texts": time_texts if time_texts is not None else _vlive_entry_time_texts(vlive, now),
             "type_label": type_label,
@@ -264,7 +268,10 @@ async def _get_vlive_list_entry_canvas(vlive: VLiveBrief, now: datetime, request
 
     time_texts = _vlive_entry_time_texts(vlive, now)
     type_label = vlive_type_label(vlive.virtual_live_type, request)
-    cache_key = _build_vlive_entry_cache_key(vlive, now, time_texts=time_texts, type_label=type_label)
+    signatures = await fetch_and_collect_asset_signatures(ASSETS_BASE_DIR, vlive.model_dump(mode="json"))
+    cache_key = _build_vlive_entry_cache_key(
+        vlive, now, time_texts=time_texts, type_label=type_label, asset_signatures=signatures
+    )
 
     async def build():
         loaded = await _preload_vlive_entry_assets(vlive)
