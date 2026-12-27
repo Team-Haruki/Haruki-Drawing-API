@@ -640,3 +640,30 @@ def test_rarity_star_sprite_follows_is_training_not_default_image() -> None:
     renderer.profile_context = {"userCards": []}
     assert renderer.card_star_sprite_name(1) == "rarity_star_normal"
     assert renderer.card_star_sprite_name(2) == "rarity_star_afterTraining"
+
+
+def test_image_header_size_reads_png_and_every_webp_header(tmp_path: Path) -> None:
+    from src.sekai.profile.custom_profile.card_prefab import image_header_size
+
+    def write(name: str, data: bytes) -> Path:
+        path = tmp_path / name
+        path.write_bytes(data)
+        return path
+
+    def riff(chunk: bytes, payload: bytes) -> bytes:
+        return b"RIFF" + (0).to_bytes(4, "little") + b"WEBP" + chunk + payload.ljust(20, b"\0")
+
+    vp8x = riff(b"VP8X", b"\0" * 8 + (599).to_bytes(3, "little") + (575).to_bytes(3, "little"))
+    vp8 = riff(b"VP8 ", b"\0" * 10 + (600).to_bytes(2, "little") + (576).to_bytes(2, "little"))
+    bits = (600 - 1) | ((576 - 1) << 14)
+    vp8l = riff(b"VP8L", b"\0" * 5 + bits.to_bytes(4, "little"))
+    Image.new("RGBA", (600, 576)).save(tmp_path / "a.png")
+
+    assert image_header_size(tmp_path / "a.png") == (600, 576)
+    assert image_header_size(write("x.webp", vp8x)) == (600, 576)
+    assert image_header_size(write("l.webp", vp8)) == (600, 576)
+    assert image_header_size(write("ll.webp", vp8l)) == (600, 576)
+    assert image_header_size(write("alpha.webp", riff(b"ALPH", b""))) is None
+    assert image_header_size(write("gif.gif", b"GIF89a" + b"\0" * 26)) is None
+    assert image_header_size(tmp_path / "missing.png") is None
+    assert image_header_size(None) is None

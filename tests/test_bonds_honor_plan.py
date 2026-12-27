@@ -185,3 +185,49 @@ def test_bonds_honor_plan_rejects_non_positive_source_dimensions(size):
             honor_rarity="low",
             honor_level=0,
         )
+
+
+def test_game_bonds_plan_masks_sub_slot_characters_separately() -> None:
+    from src.sekai.honor.bonds_plan import build_game_bonds_honor_plan
+
+    def plan(is_main_honor: bool):
+        return build_game_bonds_honor_plan(
+            is_main_honor=is_main_honor,
+            left_color=(255, 0, 0, 255),
+            right_color=(0, 0, 255, 255),
+            chara_icon_1_size=(100, 100),
+            chara_icon_2_size=(100, 100),
+            honor_rarity="high",
+            honor_level=3,
+            frame_size=(380, 80),
+            word_size=(100, 20),
+            level_icon_size=(16, 16),
+            level6_icon_size=(16, 16),
+        )
+
+    levels = ("level.base.0", "level.base.1", "level.base.2")
+    background = ("background.right", "background.left", "pattern")
+    assert plan(True).execution_order == (
+        *background,
+        "mask.begin",
+        "character.left",
+        "character.right",
+        "mask.end",
+        "frame",
+        "word",
+        *levels,
+    )
+    # The sub slot clips each character with its own stencil and has no word.
+    assert plan(False).execution_order == (
+        *background,
+        "mask.begin",
+        "character.left.mask.begin",
+        "character.left",
+        "character.left.mask.end",
+        "character.right.mask.begin",
+        "character.right",
+        "character.right.mask.end",
+        "mask.end",
+        "frame",
+        *levels,
+    )
