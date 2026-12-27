@@ -16,8 +16,13 @@ from src.sekai.profile.custom_profile.card_prefab import (
     CardSpriteRef,
     PillowCardAdapter,
     build_deck_card_display_list,
+    build_deck_card_overlay_ops,
     build_empty_deck_card_display_list,
     build_full_card_display_list,
+    deck_card_level_text,
+    image_header_size,
+    member_cutout_deck_source_rect,
+    unity_preserve_aspect_rect,
 )
 from src.sekai.profile.custom_profile.general_prefab import rect_transform_box
 
@@ -69,6 +74,16 @@ def _paste(
         Image.Resampling.LANCZOS,
     )
     target.alpha_composite(resized, (round(left), round(top)))
+
+
+def _preserve_aspect(source: Image.Image, rect: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    # Unity Image.PreserveSpriteAspectRatio with the prefabs' pivot (0, 0): bottom-left stays.
+    left, top, right, bottom = rect
+    width, height = right - left, bottom - top
+    ratio = source.width / source.height
+    if ratio > width / height:
+        return (left, bottom - width / ratio, right, bottom)
+    return (left, top, left + height * ratio, bottom)
 
 
 def _fixture_resources(art_path: Path) -> CardPrefabResources:
@@ -160,7 +175,7 @@ def _legacy_full(
         ),
     )
     for rect in positions[:rarity_count]:
-        _paste(image, sprites["rarity"], rect)
+        _paste(image, sprites["rarity"], _preserve_aspect(sprites["rarity"], rect))
     _paste(
         image,
         sprites["master-rank"],
@@ -192,7 +207,8 @@ def _legacy_deck(
     art_layer = _resize_cover(art, art_size)
     crop_left = max(0, round((art_layer.width - native_size[0]) * 0.5))
     crop_top = max(0, round((art_layer.height - native_size[1]) * crop_align_y))
-    image = Image.new("RGBA", native_size, (0, 0, 0, 0))
+    # FrameMask: a sprite-less white Image (showMaskGraphic) under the art.
+    image = Image.new("RGBA", native_size, (255, 255, 255, 255))
     image.alpha_composite(
         art_layer.crop(
             (
@@ -213,7 +229,7 @@ def _legacy_deck(
         (0.5, 0.0),
     )
     draw = ImageDraw.Draw(image)
-    draw.rectangle(tuple(round(value) for value in level_rect), fill=(38, 39, 62, 230))
+    draw.rectangle(tuple(round(value) for value in level_rect), fill=(68, 68, 102, 255))
     text_rect = rect_transform_box(
         (level_rect[2] - level_rect[0], level_rect[3] - level_rect[1]),
         (0.0, 0.0),
@@ -249,17 +265,21 @@ def _legacy_deck(
             (0.0, 1.0),
         ),
     )
-    star_size = 56.0 * 0.8
+    # Prefab Rarity: (5, 64) bottom-left, scale 0.8, layout cells of 55 -> 44 px, no spacing.
+    star_size = 55.0 * 0.8
     for index in range(rarity_count):
-        left = 5.0 + index * 40.0
+        left = 5.0 + index * star_size
         _paste(
             image,
             sprites["rarity"],
-            (
-                left,
-                native_size[1] - 64.0 - star_size,
-                left + star_size,
-                native_size[1] - 64.0,
+            _preserve_aspect(
+                sprites["rarity"],
+                (
+                    left,
+                    native_size[1] - 64.0 - star_size,
+                    left + star_size,
+                    native_size[1] - 64.0,
+                ),
             ),
         )
     _paste(
@@ -331,10 +351,15 @@ def test_deck_display_list_preserves_level_src_and_only_adds_explicit_mask() -> 
     )
 
     assert display_list.render_size == (156, 242)
-    assert isinstance(display_list.ops[0], CardCoverArtOp)
-    assert display_list.ops[0].blend == "src_over"
-    assert isinstance(display_list.ops[1], CardRectOp)
-    assert display_list.ops[1].blend == "src"
+    plate, art, level_band = display_list.ops[:3]
+    assert isinstance(plate, CardRectOp)
+    assert (plate.rect, plate.fill) == ((0.0, 0.0, 330.0, 512.0), (255, 255, 255, 255))
+    assert isinstance(art, CardCoverArtOp)
+    assert art.blend == "src_over"
+    assert art.source_rect is None
+    assert isinstance(level_band, CardRectOp)
+    assert level_band.blend == "src"
+    assert level_band.fill == (68, 68, 102, 255)
     assert not any(isinstance(op, CardAlphaMaskOp) for op in display_list.ops)
 
     masked = build_deck_card_display_list(
@@ -350,6 +375,54 @@ def test_deck_display_list_preserves_level_src_and_only_adds_explicit_mask() -> 
         mask=CardSpriteRef("tex_mask_card_s"),
     )
     assert sum(isinstance(op, CardAlphaMaskOp) for op in masked.ops) == 1
+
+
+def test_deck_card_level_text_pads_single_digit_levels() -> None:
+    assert deck_card_level_text(1) == "Lv.  1"
+    assert deck_card_level_text(9) == "Lv.  9"
+    assert deck_card_level_text(10) == "Lv.10"
+    assert deck_card_level_text(0) == "Lv.  1"
+
+
+def test_member_cutout_texture_is_cut_to_the_deck_sprite(tmp_path: Path) -> None:
+    # Sprite ``deck`` is (136, 64, 312, 512) in the 600x576 texture, origin bottom left.
+    assert member_cutout_deck_source_rect((600, 576)) == (136.0, 0.0, 448.0, 512.0)
+    assert member_cutout_deck_source_rect((312, 512)) is None
+    assert member_cutout_deck_source_rect(None) is None
+
+    png = tmp_path / "normal.png"
+    Image.new("RGBA", (600, 576)).save(png)
+    webp = tmp_path / "normal.webp"
+    Image.new("RGBA", (600, 576)).save(webp, "WEBP", lossless=True)
+    lossy = tmp_path / "lossy.webp"
+    Image.new("RGB", (312, 512)).save(lossy, "WEBP")
+    assert image_header_size(png) == (600, 576)
+    assert image_header_size(webp) == (600, 576)
+    assert image_header_size(lossy) == (312, 512)
+    assert image_header_size(tmp_path / "missing.png") is None
+
+    art_path = Path("deck-art.png")
+    art = _pattern((600, 576), 13)
+    sprites = {name: _pattern((8, 8), index) for index, name in enumerate(("frame", "attribute", "rarity"), 20)}
+    display_list = build_deck_card_display_list(
+        native_size=(328, 520),
+        art_size=(328.0, 538.2559814453125),
+        crop_align_y=0.5,
+        resources=_fixture_resources(art_path),
+        rarity_count=0,
+        level=60,
+        leader=False,
+        show_detail=False,
+        attr_x=8.0,
+        source_rect=member_cutout_deck_source_rect(art.size),
+    )
+    actual = _fixture_adapter(art_path, art, sprites).render(display_list)
+    window = art.crop((136, 0, 448, 512))
+    layer = _resize_cover(window, (328.0, 538.2559814453125))
+    top = round((layer.height - 520) * 0.5)
+    expected = Image.new("RGBA", (328, 520), (255, 255, 255, 255))
+    expected.alpha_composite(layer.crop((0, top, 328, top + 520)))
+    assert actual.tobytes() == expected.tobytes()
 
 
 def test_missing_deck_member_placeholder_replays_byte_identically() -> None:
@@ -504,3 +577,66 @@ def test_pillow_adapter_rejects_missing_required_sprite() -> None:
 
     with pytest.raises(FileNotFoundError, match="required card sprite"):
         adapter.apply_ops(Image.new("RGBA", (4, 4)), (op,))
+
+
+def test_preserve_aspect_follows_the_unity_pivot() -> None:
+    # The rarity star sprite is 72 x 70: inside a 44 px cell it is 44 x 42.78 and, with pivot
+    # (0, 0), keeps the cell's bottom edge (Unity y-up: rect.y += (old - new) * pivot.y).
+    left, top, right, bottom = unity_preserve_aspect_rect((5.0, 100.0, 49.0, 144.0), (72, 70), (0.0, 0.0))
+    assert (left, right, bottom) == (5.0, 49.0, 144.0)
+    assert top == pytest.approx(144.0 - 44.0 * 70.0 / 72.0)
+    # Pivot (0.5, 0.5) centres; a tall sprite shrinks the width from the pivot side.
+    assert unity_preserve_aspect_rect((0.0, 0.0, 40.0, 40.0), (40, 20), (0.5, 0.5)) == (0.0, 10.0, 40.0, 30.0)
+    assert unity_preserve_aspect_rect((0.0, 0.0, 40.0, 40.0), (20, 40), (1.0, 0.0)) == (20.0, 0.0, 40.0, 40.0)
+
+
+def test_deck_and_clip_card_stars_follow_the_rarity_layout_group() -> None:
+    resources = _fixture_resources(Path("art.png"))
+    ops = build_deck_card_overlay_ops((328, 520), resources, 4, attr_x=3.7, leader=False)
+    stars = [op for op in ops if op.resource.name == "rarity"]
+    # HorizontalLayoutGroup (spacing 0) of 55 px LayoutElements under a 0.8 scale at (5, 64).
+    assert [op.rect for op in stars] == [
+        (5.0 + 44.0 * index, 520.0 - 64.0 - 44.0, 49.0 + 44.0 * index, 520.0 - 64.0) for index in range(4)
+    ]
+    assert {op.preserve_aspect_pivot for op in stars} == {(0.0, 0.0)}
+
+
+def test_user_interface_icon_tint_matches_icon_shape_content_view() -> None:
+    from src.sekai.profile.custom_profile.renderer import PNGRenderer
+
+    renderer = object.__new__(PNGRenderer)
+    renderer.colors = {1: "#444466", 2: "#ffffff", 31: "#ee1166"}
+    # Refresh: set_MainAlpha(data.alpha), set_MainColorId -> GetColorFromColorId RGB.
+    assert renderer.user_interface_icon_tint({"colorId": 31, "alpha": 0.6}) == ((238, 17, 102, 255), 0.6)
+    # GetMasterColorFromColorId falls back to the first master colour for an unknown id.
+    assert renderer.user_interface_icon_tint({"colorId": 999, "alpha": 1}) == ((68, 68, 102, 255), 1.0)
+    assert renderer.user_interface_icon_tint({"colorId": 2, "alpha": 7}) == ((255, 255, 255, 255), 1.0)
+    # IconShapeData.alpha is a plain float field: a missing (or unreadable) value stays 0.
+    assert renderer.user_interface_icon_tint({"colorId": 2, "alpha": "nan"})[1] == 0.0
+    assert renderer.user_interface_icon_tint({"colorId": 2})[1] == 0.0
+
+
+def test_rarity_star_sprite_follows_is_training_not_default_image() -> None:
+    from src.sekai.profile.custom_profile.renderer import PNGRenderer
+
+    renderer = object.__new__(PNGRenderer)
+    renderer.cards = {
+        1: {"id": 1, "cardRarityType": "rarity_4", "initialSpecialTrainingStatus": "not_doing"},
+        2: {"id": 2, "cardRarityType": "rarity_4", "initialSpecialTrainingStatus": "done"},
+        3: {"id": 3, "cardRarityType": "rarity_birthday", "initialSpecialTrainingStatus": "not_doing"},
+    }
+    renderer.card_assets = {}
+    renderer.profile_context = {
+        "userCards": [
+            # Trained card shown with its original illustration: the stars stay "after training".
+            {"cardId": 1, "specialTrainingStatus": "done", "defaultImage": "original"},
+            {"cardId": 2, "specialTrainingStatus": "not_doing", "defaultImage": "special_training"},
+        ]
+    }
+    assert renderer.card_star_sprite_name(1) == "rarity_star_afterTraining"
+    assert renderer.card_star_sprite_name(2) == "rarity_star_normal"
+    assert renderer.card_star_sprite_name(3) == "rarity_birthday"
+    # No user card: CardViewDataBase falls back to MasterCard.IsOnlyAfterTraining.
+    renderer.profile_context = {"userCards": []}
+    assert renderer.card_star_sprite_name(1) == "rarity_star_normal"
+    assert renderer.card_star_sprite_name(2) == "rarity_star_afterTraining"

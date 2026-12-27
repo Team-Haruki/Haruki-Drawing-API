@@ -526,9 +526,10 @@ class IRBuilder:
         straight-RGBA8 Pillow Lanczos raster resize and currently accepts only integral
         ``stretch``/centered ``cover`` asset placements without source_rect/decorations;
         unsupported input fails the scene open to Pillow. Blur requires IR_CAPABILITY >= 10;
-        Pillow Lanczos requires >= 15; paste_lerp requires >= 16.
+        Pillow Lanczos requires >= 15; paste_lerp requires >= 16. ``blend="plus"`` adds the source to
+        the destination per premultiplied channel (Skia Plus, clamped); requires >= 33.
         """
-        if blend not in {"src_over", "src", "paste_lerp"}:
+        if blend not in {"src_over", "src", "paste_lerp", "plus"}:
             raise ValueError(f"unsupported Image blend: {blend!r}")
         if blend == "paste_lerp":
             _validate_paste_lerp_image(pos, size, fit, alpha, anchor, tint, shadow, source_rect, blur_sigma)
@@ -572,24 +573,27 @@ class IRBuilder:
         rotation: float,
         sampling: str = "catmull_rom",
         alpha: float = 1.0,
+        tint: Node | None = None,
     ) -> Node:
         """Place an intrinsic-size asset using custom-profile Unity transform scalars.
 
         Rust resolves the source dimensions and performs the complete placement, so Python never
-        opens the asset or creates a raw ``mem:`` layer. Requires IR_CAPABILITY >= 11.
+        opens the asset or creates a raw ``mem:`` layer. Requires IR_CAPABILITY >= 11; ``tint``
+        (see :func:`image_tint`) requires 32.
         """
-        return self._add(
-            {
-                "type": "UnityImage",
-                "path": path,
-                "anchor": _vec(anchor),
-                "object_scale": _vec(object_scale),
-                "post_scale": _vec(post_scale),
-                "rotation": float(rotation),
-                "sampling": sampling,
-                "alpha": float(alpha),
-            }
-        )
+        node = {
+            "type": "UnityImage",
+            "path": path,
+            "anchor": _vec(anchor),
+            "object_scale": _vec(object_scale),
+            "post_scale": _vec(post_scale),
+            "rotation": float(rotation),
+            "sampling": sampling,
+            "alpha": float(alpha),
+        }
+        if tint is not None:
+            node["tint"] = tint
+        return self._add(node)
 
     def sliced_image(
         self,

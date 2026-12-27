@@ -17,6 +17,7 @@ from .general_prefab import (
     GeneralSpriteChoiceOp,
     GeneralSpriteOp,
     GeneralTextMetrics,
+    GeneralTextOp,
     GeneralViewportOp,
     Rect,
     ResourcePolicy,
@@ -56,26 +57,38 @@ class PillowGeneralPrefabAdapter(GeneralTextMetrics):
         font_factory: PillowFontFactory,
         sprite_paster: PillowSpritePaster,
         asset_loader: PillowAssetLoader | None = None,
+        eb_font_factory: PillowFontFactory | None = None,
     ) -> None:
         self._font_factory = font_factory
+        self._eb_font_factory = eb_font_factory or font_factory
         self._sprite_paster = sprite_paster
         self._asset_loader = asset_loader
         self._fonts: dict[tuple[GeneralFontRef, int], ImageFont.ImageFont] = {}
         self._metric_draw = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
 
-    def _font(self, font: GeneralFontRef, size: int) -> ImageFont.ImageFont:
-        key = (font, int(size))
+    def _font(self, font: GeneralFontRef, size: float) -> ImageFont.ImageFont:
+        # Pillow fonts take whole pixel sizes; TMP point sizes such as autosize steps round here.
+        key = (font, max(1, round(size)))
         loaded = self._fonts.get(key)
         if loaded is None:
-            loaded = self._font_factory(int(size), font.bold)
+            factory = self._eb_font_factory if font.name == "FOT-RodinNTLGPro-EB" else self._font_factory
+            loaded = factory(key[1], font.bold)
             self._fonts[key] = loaded
         return loaded
+
+    def text_advance(self, text: str, font: GeneralFontRef, size: float) -> float:
+        loaded = self._font(font, size)
+        getlength = getattr(loaded, "getlength", None)
+        if callable(getlength):
+            return float(getlength(text))
+        left, _top, right, _bottom = self.text_bbox(text, font, size)
+        return float(right - left)
 
     def text_bbox(
         self,
         text: str,
         font: GeneralFontRef,
-        size: int,
+        size: float,
     ) -> tuple[float, float, float, float]:
         return self._metric_draw.textbbox((0, 0), text, font=self._font(font, size))
 
@@ -189,7 +202,21 @@ class PillowGeneralPrefabAdapter(GeneralTextMetrics):
         elif isinstance(op, GeneralViewportOp):
             self._replay_viewport(target, op)
         else:
-            draw.text(op.pos, op.text, font=self._font(op.font, op.size), fill=op.fill, anchor=op.anchor)
+            self._draw_text(draw, op)
+
+    def _draw_text(self, draw: ImageDraw.ImageDraw, op: GeneralTextOp) -> None:
+        font = self._font(op.font, op.size)
+        if not op.letter_spacing or len(op.text) < 2:
+            draw.text(op.pos, op.text, font=font, fill=op.fill, anchor=op.anchor)
+            return
+        # TMP characterSpacing: draw per character, each pen advance plus the spacing.
+        total = self.text_advance(op.text, op.font, op.size) + op.letter_spacing * (len(op.text) - 1)
+        horizontal = (op.anchor or "la")[0]
+        vertical = (op.anchor or "la")[1:]
+        x = float(op.pos[0]) - {"l": 0.0, "m": total / 2.0, "r": total}.get(horizontal, 0.0)
+        for char in op.text:
+            draw.text((x, op.pos[1]), char, font=font, fill=op.fill, anchor="l" + vertical)
+            x += self.text_advance(char, op.font, op.size) + op.letter_spacing
 
     def _replay(self, target: Image.Image, ops: tuple[GeneralPrefabOp, ...]) -> None:
         draw = ImageDraw.Draw(target)
@@ -197,6 +224,7 @@ class PillowGeneralPrefabAdapter(GeneralTextMetrics):
             self._replay_op(target, draw, op)
 
     def render(self, display_list: GeneralPrefabDisplayList) -> Image.Image:
-        image = Image.new("RGBA", display_list.size, (0, 0, 0, 0))
+        width, height = display_list.size
+        image = Image.new("RGBA", (max(1, round(width)), max(1, round(height))), (0, 0, 0, 0))
         self._replay(image, display_list.ops)
         return image

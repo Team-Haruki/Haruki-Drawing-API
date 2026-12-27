@@ -54,17 +54,15 @@ def test_main_bonds_honor_plan_pins_full_resize_then_destination_clip_geometry()
     assert frame.destination_offset == (8, 0)
     assert frame.blend == "paste_lerp"
     assert word.destination_offset == (0, 0)
+    # level 8: icons 5..7 replace slots 0..2 with icon_degreeLv6; first icon top-left (50, 64)
     assert [op.destination_offset for op in plan.post_mask_ops if op.name.startswith("level.base.")] == [
-        (50, 61),
-        (66, 61),
-        (82, 61),
-        (98, 61),
-        (114, 61),
+        (98, 64),
+        (114, 64),
     ]
     assert [op.destination_offset for op in plan.post_mask_ops if op.name.startswith("level.upgraded.")] == [
-        (50, 61),
-        (66, 61),
-        (82, 61),
+        (50, 64),
+        (66, 64),
+        (82, 64),
     ]
     assert plan.execution_order == (
         "mask.begin",
@@ -75,14 +73,11 @@ def test_main_bonds_honor_plan_pins_full_resize_then_destination_clip_geometry()
         "mask.end",
         "frame",
         "word",
-        "level.base.0",
-        "level.base.1",
-        "level.base.2",
-        "level.base.3",
-        "level.base.4",
         "level.upgraded.0",
         "level.upgraded.1",
         "level.upgraded.2",
+        "level.base.3",
+        "level.base.4",
     )
 
 

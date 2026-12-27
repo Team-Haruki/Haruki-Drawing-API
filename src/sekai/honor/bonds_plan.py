@@ -23,7 +23,7 @@ adapter from accidentally restoring the old crop-before-resize parity bug.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, TypeAlias
 
 BondsSize: TypeAlias = tuple[int, int]
@@ -203,31 +203,23 @@ def _build_post_mask_ops(
             )
         )
 
-    visible_level = int(honor_level)
-    if visible_level > 10:
-        visible_level -= 10
-    if level_icon_size is not None:
-        for index in range(min(max(0, visible_level), 5)):
-            ops.append(
-                _image_op(
-                    name=f"level.base.{index}",
-                    source_key="lv_img",
-                    source_size=level_icon_size,
-                    destination_offset=(50 + 16 * index, 61),
-                    badge_size=badge_size,
-                )
+    # UIPartsHonorLevel under the bonds prefab: container anchored at (58, 8) from the bottom-left,
+    # 16x16 icons, so the first icon's top-left is (50, 64); icons 5..9 replace their slot's icon.
+    count = 0 if int(honor_level) <= 0 else (int(honor_level) - 1) % 10 + 1
+    for slot in range(min(count, 5)):
+        upgraded = slot + 5 < count
+        size = level6_icon_size if upgraded else level_icon_size
+        if size is None:
+            continue
+        ops.append(
+            _image_op(
+                name=f"level.{'upgraded' if upgraded else 'base'}.{slot}",
+                source_key="lv6_img" if upgraded else "lv_img",
+                source_size=size,
+                destination_offset=(50 + 16 * slot, 64),
+                badge_size=badge_size,
             )
-    if level6_icon_size is not None:
-        for index in range(5, max(0, visible_level)):
-            ops.append(
-                _image_op(
-                    name=f"level.upgraded.{index - 5}",
-                    source_key="lv6_img",
-                    source_size=level6_icon_size,
-                    destination_offset=(50 + 16 * (index - 5), 61),
-                    badge_size=badge_size,
-                )
-            )
+        )
     return tuple(ops)
 
 
@@ -362,15 +354,164 @@ def build_bonds_honor_plan(
     )
 
 
+# --- UIPartsBondsHonorImage (JP 7.1.0) --------------------------------------------------------
+#
+# right   degree_bgBase, sliced over the whole slot, tinted with the right unit's colour
+#  left   degree_bgColor, sliced to slot/2 + 3 wide, tinted with the left unit's colour
+# pattern degree_bgTexture_{main,sub}
+# mask    stencil of mask_degree_main sliced to the slot; inside it, for the sub slot only, two
+#         mask_degree_sub stencils (103.5 wide; the right one rotated 180 degrees)
+#         characters: 160x136 RawImages; main scale 1, bottoms 12 px below the badge, left at x 0,
+#         right flush with the right edge; sub scale 0.77, bottoms on the badge's bottom edge
+# frame, word (main slot only), level icons
+# Sprites are embedded (ui_sprites) pre-sliced at the fixed slot sizes.
+
+BONDS_GAME_CHARACTER_SIZE = (160, 136)
+BONDS_GAME_MAIN_CHARACTER_DROP = 12
+BONDS_GAME_SUB_CHARACTER_SCALE = 0.77
+
+
+@dataclass(frozen=True, slots=True)
+class BondsCharacterGroup:
+    """One character draw, optionally inside its own (sub-slot) stencil."""
+
+    mask: BondsMaskPlan | None
+    op: FullResizeClipOp
+
+
+@dataclass(frozen=True, slots=True)
+class BondsGamePlan:
+    badge_size: BondsSize
+    background_ops: tuple[FullResizeClipOp, ...]
+    outer_mask: BondsMaskPlan
+    character_groups: tuple[BondsCharacterGroup, ...]
+    post_mask_ops: tuple[FullResizeClipOp, ...]
+
+    @property
+    def execution_order(self) -> tuple[str, ...]:
+        names = [op.name for op in self.background_ops]
+        names.append("mask.begin")
+        for group in self.character_groups:
+            if group.mask is not None:
+                names.append(f"{group.op.name}.mask.begin")
+            names.append(group.op.name)
+            if group.mask is not None:
+                names.append(f"{group.op.name}.mask.end")
+        names.append("mask.end")
+        names.extend(op.name for op in self.post_mask_ops)
+        return tuple(names)
+
+
+def build_game_bonds_honor_plan(
+    *,
+    is_main_honor: bool,
+    left_color: tuple[int, int, int, int],
+    right_color: tuple[int, int, int, int],
+    chara_icon_1_size: BondsSize | None,
+    chara_icon_2_size: BondsSize | None,
+    honor_rarity: str,
+    honor_level: int,
+    frame_size: BondsSize | None = None,
+    word_size: BondsSize | None = None,
+    level_icon_size: BondsSize | None = None,
+    level6_icon_size: BondsSize | None = None,
+) -> BondsGamePlan:
+    """The bonds badge as the game composes it; sprite keys name ``ui_sprites`` entries."""
+
+    slot = "main" if is_main_honor else "sub"
+    width, height = (380, 80) if is_main_honor else (180, 80)
+    badge_size = (width, height)
+    left_width = round(width * 0.5 + 3)
+
+    def sprite_op(name: str, key: str, size: BondsSize, tint: tuple[int, int, int, int] | None = None):
+        op = _image_op(
+            name=name,
+            source_key=key,
+            source_size=size,
+            destination_offset=(0, 0),
+            badge_size=badge_size,
+            sampling="nearest",
+            blend="src_over",
+        )
+        return op if tint is None else replace(op, tint=BondsImageTint(tint))
+
+    background_ops = (
+        sprite_op("background.right", f"bonds_bg_base_{slot}", badge_size, right_color),
+        sprite_op("background.left", f"bonds_bg_color_{slot}", (left_width, height), left_color),
+        sprite_op("pattern", f"bonds_pattern_{slot}", badge_size),
+    )
+
+    char_w, char_h = BONDS_GAME_CHARACTER_SIZE
+    if is_main_honor:
+        size = (char_w, char_h)
+        bottom = height + BONDS_GAME_MAIN_CHARACTER_DROP
+    else:
+        size = (round(char_w * BONDS_GAME_SUB_CHARACTER_SCALE), round(char_h * BONDS_GAME_SUB_CHARACTER_SCALE))
+        bottom = height
+    origins = ((0, bottom - size[1]), (width - size[0], bottom - size[1]))
+    groups: list[BondsCharacterGroup] = []
+    for index, (source_size, origin) in enumerate(((chara_icon_1_size, origins[0]), (chara_icon_2_size, origins[1]))):
+        if source_size is None:
+            continue
+        side = "left" if index == 0 else "right"
+        op = _image_op(
+            name=f"character.{side}",
+            source_key=f"chara_icon_{index + 1}",
+            source_size=source_size,
+            destination_offset=origin,
+            badge_size=badge_size,
+            full_resize_size=size,
+            sampling="linear",
+            blend="src_over",
+        )
+        mask = None
+        if not is_main_honor:
+            mask = BondsMaskPlan(
+                source_key=f"bonds_sub_mask_{side}",
+                source_size=badge_size,
+                full_resize_size=badge_size,
+                destination_offset=(0, 0),
+                sampling="nearest",
+            )
+        groups.append(BondsCharacterGroup(mask=mask, op=op))
+
+    return BondsGamePlan(
+        badge_size=badge_size,
+        background_ops=background_ops,
+        outer_mask=BondsMaskPlan(
+            source_key=f"bonds_mask_{slot}",
+            source_size=badge_size,
+            full_resize_size=badge_size,
+            destination_offset=(0, 0),
+            sampling="nearest",
+        ),
+        character_groups=tuple(groups),
+        post_mask_ops=_build_post_mask_ops(
+            badge_size=badge_size,
+            is_main_honor=is_main_honor,
+            honor_rarity=honor_rarity,
+            honor_level=honor_level,
+            frame_size=frame_size,
+            word_size=word_size,
+            level_icon_size=level_icon_size,
+            level6_icon_size=level6_icon_size,
+        ),
+    )
+
+
 __all__ = [
     "BONDS_BACKGROUND_CENTER_OVERLAP",
     "BONDS_CHARACTER_SCALE",
+    "BONDS_GAME_CHARACTER_SIZE",
     "BONDS_MAIN_CHARACTER_BOTTOM_OVERHANG",
     "BONDS_MAIN_CHARACTER_SCALE",
     "BONDS_SUB_CHARACTER_OFFSET",
+    "BondsCharacterGroup",
+    "BondsGamePlan",
     "BondsHonorPlan",
     "BondsImageTint",
     "BondsMaskPlan",
     "FullResizeClipOp",
     "build_bonds_honor_plan",
+    "build_game_bonds_honor_plan",
 ]

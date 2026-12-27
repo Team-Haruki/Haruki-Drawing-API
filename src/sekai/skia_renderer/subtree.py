@@ -21,6 +21,8 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from src.sekai.base.image_source import EmbeddedImageBytes
+
 from .canvas import build_canvas_ir
 from .ir_builder import IRBuilder
 
@@ -105,7 +107,9 @@ class NativeSubtree:
 
     @property
     def asset_backed(self) -> bool:
-        return not self.mem_images
+        """No per-request memory image: only asset paths and package-embedded constants."""
+
+        return all(isinstance(payload, EmbeddedImageBytes) for payload in self.mem_images.values())
 
     @classmethod
     def from_canvas(
@@ -179,7 +183,7 @@ class NativeSubtree:
             raise TypeError("mem_sink must be a dict")
         if not isinstance(namespace, str) or not _NAMESPACE_RE.fullmatch(namespace):
             raise NativeSubtreeError("namespace must contain only ASCII letters, digits, dot, underscore, or hyphen")
-        if require_asset_backed and self.mem_images:
+        if require_asset_backed and not self.asset_backed:
             raise NativeSubtreeError(
                 f"asset-backed subtree required, but subtree carries {len(self.mem_images)} memory image(s)"
             )
@@ -195,8 +199,22 @@ class NativeSubtree:
             raise NativeSubtreeError("parent builder has an invalid font map")
         _validate_font_merge(parent_fonts, self.fonts)
 
-        key_map = {str(source_key): f"{namespace}:{source_key}" for source_key in self.mem_images}
-        collisions = sorted(target_key for target_key in key_map.values() if target_key in mem_sink)
+        # Embedded package constants keep their global key and are shared between subtrees.
+        key_map = {
+            str(source_key): (
+                str(source_key) if isinstance(payload, EmbeddedImageBytes) else f"{namespace}:{source_key}"
+            )
+            for source_key, payload in self.mem_images.items()
+        }
+        collisions = sorted(
+            target_key
+            for source_key, target_key in key_map.items()
+            if target_key in mem_sink
+            and not (
+                isinstance(self.mem_images[source_key], EmbeddedImageBytes)
+                and bytes(mem_sink[target_key]) == bytes(self.mem_images[source_key])
+            )
+        )
         if collisions:
             raise NativeSubtreeError(f"memory namespace collision: {collisions}")
 

@@ -8,28 +8,26 @@ from src.core.pillow_telemetry import (
     end_pillow_touch_scope,
     take_pillow_touch_snapshot,
 )
-from src.sekai.base.painter import (
-    WHITE,
-    Painter,
-    ascender_top_to_painter_y,
-    get_font,
-    get_font_desc,
-    get_text_size,
-)
 from src.sekai.base.utils import AssetImageRef
 from src.sekai.honor.drawer import compose_full_honor_image_from_loaded_assets
 from src.sekai.honor.model import HonorRequest
-from src.sekai.honor.widget import FCAP_TEXT_SIZE, FCAP_TEXT_TOP_Y, build_honor_badge_canvas
+from src.sekai.honor.widget import (
+    build_honor_badge_canvas,
+    event_rank_position,
+    honor_level_icon_slots,
+    live_master_lit_star_count,
+)
 from src.sekai.skia_renderer.canvas import build_canvas_ir
-from src.settings import DEFAULT_BOLD_FONT
 
 
 @pytest.mark.parametrize(
     ("group_type", "rank_path", "expected_pos"),
     [
-        ("rank_match", "rank.png", (17, 42)),
-        ("wl_event", "/assets/honor_top_100_event/rank.png", (0, 0)),
-        ("event", "rank.png", (34, 42)),
+        # UIPartsRankLiveHonorImage: the tier image is stretched into (11, 40)-(169, 80).
+        ("rank_match", "rank.png", (11, 40)),
+        # HonorUtility.UpdateRankView: native size, centred on the slot.
+        ("wl_event", "/assets/honor_top_100_event/rank.png", (85, 35)),
+        ("event", "rank.png", (85, 35)),
     ],
 )
 def test_normal_honor_selects_rank_overlay_position(
@@ -53,9 +51,100 @@ def test_normal_honor_selects_rank_overlay_position(
     assert image.getpixel(expected_pos) == (255, 0, 0, 255)
 
 
-def test_event_honor_draws_scroll_level() -> None:
-    base = Image.new("RGBA", (180, 80), (0, 0, 0, 0))
+def test_event_rank_position_follows_update_rank_view() -> None:
+    assert event_rank_position((150, 78), True) == (190, 1)
+    assert event_rank_position((380, 80), True) == (0, 0)
+    assert event_rank_position((120, 38), False) == (30, 42)
+    assert event_rank_position((180, 80), False) == (0, 0)
+
+
+def test_level_icons_use_five_slots_and_upgrade_in_place() -> None:
+    assert honor_level_icon_slots(0) == []
+    assert honor_level_icon_slots(3) == [(0, False), (1, False), (2, False)]
+    assert honor_level_icon_slots(7) == [(0, True), (1, True), (2, False), (3, False), (4, False)]
+    assert honor_level_icon_slots(10) == [(i, True) for i in range(5)]
+    assert honor_level_icon_slots(11) == [(0, False)]
+    assert honor_level_icon_slots(21) == [(0, False)]
+
+
+def test_character_honor_level_icons_sit_at_game_rect() -> None:
+    lv = Image.new("RGBA", (16, 16), (255, 0, 0, 255))
+    lv6 = Image.new("RGBA", (16, 16), (0, 0, 255, 255))
+    image = compose_full_honor_image_from_loaded_assets(
+        HonorRequest(honor_type="normal", group_type="character", honor_level=6, is_main_honor=True),
+        {"honor_img": Image.new("RGBA", (380, 80), (0, 0, 0, 255)), "lv_img": lv, "lv6_img": lv6},
+    )
+    assert image is not None
+    assert image.getpixel((51, 64)) == (0, 0, 255, 255)  # slot 0 upgraded
+    assert image.getpixel((50, 64)) == (0, 0, 0, 255)
+    assert image.getpixel((67, 64)) == (255, 0, 0, 255)  # slot 1 plain
+    assert image.getpixel((51, 63)) == (0, 0, 0, 255)
+
+
+def test_live_master_star_count() -> None:
+    assert live_master_lit_star_count(1) == 1
+    assert live_master_lit_star_count(9) == 9
+    assert live_master_lit_star_count(10) == 10
+    assert live_master_lit_star_count(23) == 3
+
+
+def _live_master(main: bool, level: int = 3, count: str | None = "137") -> HonorRequest:
+    return HonorRequest(
+        honor_type="normal",
+        group_type="fc_ap",
+        honor_rarity="highest",
+        honor_level=level,
+        fc_or_ap_level=count,
+        is_main_honor=main,
+    )
+
+
+def test_live_master_scroll_is_stretched_to_its_rect() -> None:
     scroll = Image.new("RGBA", (90, 24), (255, 0, 0, 255))
+    for main, (x, y) in ((True, (218, 2)), (False, (40, 2))):
+        size = (380, 80) if main else (180, 80)
+        image = compose_full_honor_image_from_loaded_assets(
+            _live_master(main, count=None),
+            {"honor_img": Image.new("RGBA", size, (0, 0, 0, 255)), "scroll_img": scroll},
+        )
+        assert image is not None
+        assert image.getpixel((x, y)) == (255, 0, 0, 255)
+        assert image.getpixel((x + 100, y + 74)) == (255, 0, 0, 255)
+        assert image.getpixel((x - 1, y)) == (0, 0, 0, 255)
+        assert image.getpixel((x + 101, y + 75)) == (0, 0, 0, 255)
+
+
+def test_live_master_draws_stars_on_main_only_and_digits_on_both() -> None:
+    main = compose_full_honor_image_from_loaded_assets(
+        _live_master(True), {"honor_img": Image.new("RGBA", (380, 80), (0, 0, 0, 255))}
+    )
+    sub = compose_full_honor_image_from_loaded_assets(
+        _live_master(False), {"honor_img": Image.new("RGBA", (180, 80), (0, 0, 0, 255))}
+    )
+    assert main is not None
+    assert sub is not None
+    # Star 1 centre (231.93, 69.17) is lit (yellow), star 4 centre (224.09, 28.7) unlit (grey).
+    r, g, b, _ = main.getpixel((232, 69))
+    assert r > 200
+    assert g > 200
+    assert b < 120
+    r, g, b, _ = main.getpixel((224, 29))
+    assert abs(r - b) < 40
+    assert r > 100
+    # Digits: white, upper edge at y 52, centred on x 268.7 (main) / 90.5 (sub).
+    for image, centre in ((main, 268), (sub, 90)):
+        rows = [y for y in range(80) if any(image.getpixel((x, y))[0] > 200 for x in range(centre - 4, centre + 4))]
+        assert rows
+        assert 52 <= min(rows) <= 57
+        assert max(rows) <= 72
+    assert sub.getpixel((60, 69))[:3] == (0, 0, 0)  # no stars on the sub slot
+
+
+def test_event_honor_has_no_scroll_or_level_text(tmp_path) -> None:
+    base_path = tmp_path / "base.png"
+    scroll_path = tmp_path / "scroll.png"
+    Image.new("RGBA", (180, 80), (0, 0, 0, 0)).save(base_path)
+    Image.new("RGBA", (90, 24), (255, 0, 0, 255)).save(scroll_path)
     request = HonorRequest(
         honor_type="normal",
         group_type="event",
@@ -64,72 +153,22 @@ def test_event_honor_draws_scroll_level() -> None:
         fc_or_ap_level="3",
         is_main_honor=False,
     )
-
-    image = compose_full_honor_image_from_loaded_assets(
-        request,
-        {
-            "honor_img": base,
-            "scroll_img": scroll,
-        },
-    )
-
-    assert image is not None
-    assert image.getpixel((38, 4)) == (255, 0, 0, 255)
-    text_area = image.crop((37, 46, 137, 74))
-    pixels = text_area.load()
-    assert any(
-        pixels[x, y][0] > 220 and pixels[x, y][1] > 220 and pixels[x, y][2] > 220 and pixels[x, y][3] > 0
-        for y in range(text_area.height)
-        for x in range(text_area.width)
-    )
-
-
-def test_event_honor_preserves_legacy_bbox_rounded_text_geometry(real_fonts) -> None:
-    base = Image.new("RGBA", (380, 80), (10, 20, 30, 255))
-    scroll = Image.new("RGBA", (90, 24), (255, 0, 0, 255))
-    request = HonorRequest(
-        honor_type="normal",
-        group_type="fc_ap",
-        honor_rarity="middle",
-        honor_level=10,
-        fc_or_ap_level="137",
-        is_main_honor=True,
-    )
-
-    actual = compose_full_honor_image_from_loaded_assets(
-        request,
-        {
-            "honor_img": base,
-            "scroll_img": scroll,
-        },
-    )
-    assert actual is not None
-
     canvas = build_honor_badge_canvas(
         request,
-        {
-            "honor_img": base,
-            "scroll_img": scroll,
-        },
+        {"honor_img": _asset_ref(base_path), "scroll_img": _asset_ref(scroll_path)},
     )
     assert canvas is not None
-    painter = Painter(size=(380, 80))
-    canvas.draw(painter)
-    font = get_font(DEFAULT_BOLD_FONT, FCAP_TEXT_SIZE)
-    text_width = get_text_size(font, "137")[0]
-    legacy_y = ascender_top_to_painter_y(DEFAULT_BOLD_FONT, FCAP_TEXT_SIZE, FCAP_TEXT_TOP_Y)
-    anchored = [operation for operation in painter.operations if operation.func == "_impl_anchored_text"]
-    assert len(anchored) == 1
-    anchored[0].func = "_impl_text"
-    anchored[0].args = (
-        "137",
-        (265 - text_width // 2, legacy_y),
-        get_font_desc(DEFAULT_BOLD_FONT, FCAP_TEXT_SIZE),
-        WHITE,
-        "left",
-    )
-    expected = Painter._execute(painter.operations, None, (380, 80))
-    assert actual.tobytes() == expected.tobytes()
+    token = begin_pillow_touch_scope()
+    try:
+        builder, mem_images = build_canvas_ir(canvas, assets_base_dir=str(tmp_path), export_format="png")
+        touches = take_pillow_touch_snapshot()
+    finally:
+        end_pillow_touch_scope(token)
+    nodes = list(_walk_ir(builder.build()["root"]))
+    assert touches.counts == {}
+    assert mem_images == {}
+    assert not [node for node in nodes if node.get("type") == "Text"]
+    assert not [node for node in nodes if node.get("type") == "Image" and "scroll" in str(node.get("path"))]
 
 
 def _bonds_request(*, main: bool = False) -> HonorRequest:
@@ -240,48 +279,6 @@ def _asset_ref(path: Path) -> AssetImageRef:
         )
 
 
-def test_event_honor_ir_lowering_does_not_measure_text_with_pillow(tmp_path) -> None:
-    base_path = tmp_path / "base.png"
-    scroll_path = tmp_path / "scroll.png"
-    Image.new("RGBA", (180, 80), (0, 0, 0, 0)).save(base_path)
-    Image.new("RGBA", (90, 24), (255, 0, 0, 255)).save(scroll_path)
-    request = HonorRequest(
-        honor_type="normal",
-        group_type="event",
-        honor_rarity="middle",
-        honor_level=3,
-        fc_or_ap_level="3",
-        is_main_honor=False,
-    )
-    canvas = build_honor_badge_canvas(
-        request,
-        {
-            "honor_img": _asset_ref(base_path),
-            "scroll_img": _asset_ref(scroll_path),
-        },
-    )
-    assert canvas is not None
-
-    token = begin_pillow_touch_scope()
-    try:
-        builder, mem_images = build_canvas_ir(
-            canvas,
-            assets_base_dir=str(tmp_path),
-            export_format="png",
-        )
-        touches = take_pillow_touch_snapshot()
-    finally:
-        end_pillow_touch_scope(token)
-
-    text_nodes = [node for node in _walk_ir(builder.build()["root"]) if node.get("type") == "Text"]
-    assert mem_images == {}
-    assert touches.counts == {}
-    assert len(text_nodes) == 1
-    assert text_nodes[0]["pos"] == [87.0, 46.0]
-    assert text_nodes[0]["align"] == "center"
-    assert text_nodes[0]["baseline"] == "ascender"
-
-
 def _walk_ir(node):
     yield node
     for child in node.get("children", ()):
@@ -356,7 +353,7 @@ def test_normal_honor_without_700_layers_ignores_them_and_matches_legacy() -> No
     assert legacy.tobytes() == with_none.tobytes()
 
 
-def test_main_normal_honor_centres_word_and_draws_medal_left_of_stars() -> None:
+def test_main_normal_honor_centres_word_and_stretches_medal_to_its_slot_rect() -> None:
     base = Image.new("RGBA", (380, 80), (0, 0, 0, 255))
     word = Image.new("RGBA", (100, 20), (255, 0, 0, 255))
     medal = Image.new("RGBA", (48, 48), (0, 255, 0, 255))
@@ -368,9 +365,11 @@ def test_main_normal_honor_centres_word_and_draws_medal_left_of_stars() -> None:
     # word: 100x20 centred on 380x80 -> (140, 30)..(240, 50)
     assert image.getpixel((190, 40)) == (255, 0, 0, 255)
     assert image.getpixel((139, 40)) == (0, 0, 0, 255)
-    # medal: fitted to 24x24, right edge at x=48, bottom 3px above the badge edge
-    assert image.getpixel((36, 65)) == (0, 255, 0, 255)
-    assert image.getpixel((50, 65)) == (0, 0, 0, 255)
+    # medal: UIPartsHonorMedal stretches it to 64x72 at the top-left (main slot)
+    assert image.getpixel((0, 0)) == (0, 255, 0, 255)
+    assert image.getpixel((63, 71)) == (0, 255, 0, 255)
+    assert image.getpixel((64, 40)) == (0, 0, 0, 255)
+    assert image.getpixel((30, 72)) == (0, 0, 0, 255)
 
 
 def test_word_is_main_slot_only_and_never_on_birthday_honors() -> None:
@@ -388,3 +387,65 @@ def test_word_is_main_slot_only_and_never_on_birthday_honors() -> None:
     )
     assert birthday is not None
     assert birthday.getpixel((90, 40)) == (0, 0, 0, 255)
+
+
+def _game_bonds_request(*, main: bool) -> HonorRequest:
+    return HonorRequest(
+        honor_type="bonds",
+        honor_rarity="middle",
+        honor_level=0,
+        is_main_honor=main,
+        chara_id="1",
+        chara_id2="2",
+        bonds_color="#ff0000",
+        bonds_color2="#0000ff",
+    )
+
+
+def test_game_bonds_honor_tints_sliced_backgrounds_with_unit_colours() -> None:
+    for main, width in ((True, 380), (False, 180)):
+        image = compose_full_honor_image_from_loaded_assets(
+            _game_bonds_request(main=main),
+            {
+                "bonds_bg": Image.new("RGBA", (width, 80), (0, 255, 0, 255)),
+                "bonds_bg2": Image.new("RGBA", (width, 80), (0, 255, 0, 255)),
+            },
+        )
+        assert image is not None
+        assert image.size == (width, 80)
+        left = image.getpixel((40, 40))
+        right = image.getpixel((width - 40, 40))
+        assert left[0] > 150
+        assert left[1] < 60
+        assert left[2] < 60
+        assert right[2] > 150
+        assert right[0] < 60
+        assert right[1] < 60
+        assert image.getpixel((0, 0))[3] < 20  # outside the pill sprite
+
+
+def test_bonds_colours_fall_back_to_the_background_character() -> None:
+    from src.sekai.honor.widget import bonds_unit_color
+
+    assert bonds_unit_color("#33AAEE", None) == (0x33, 0xAA, 0xEE, 255)
+    assert bonds_unit_color(None, "static/honor/bonds/2_sub.png") == (0xFF, 0xDD, 0x44, 255)
+    assert bonds_unit_color(None, "custom.png") is None
+
+
+def test_game_bonds_sub_slot_masks_each_character_to_its_half() -> None:
+    full = Image.new("RGBA", (160, 136), (255, 0, 0, 255))
+    full2 = Image.new("RGBA", (160, 136), (0, 255, 0, 255))
+    image = compose_full_honor_image_from_loaded_assets(
+        _game_bonds_request(main=False),
+        {
+            "bonds_bg": Image.new("RGBA", (180, 80), (0, 0, 0, 255)),
+            "bonds_bg2": Image.new("RGBA", (180, 80), (0, 0, 0, 255)),
+            "chara_icon_1": full,
+            "chara_icon_2": full2,
+        },
+    )
+    assert image is not None
+    assert image.getpixel((40, 40))[:3] == (255, 0, 0)
+    assert image.getpixel((140, 40))[:3] == (0, 255, 0)
+    # the left stencil ends at x 103.55 and the right one starts at 76.5: right (drawn later) wins
+    assert image.getpixel((90, 40))[:3] == (0, 255, 0)

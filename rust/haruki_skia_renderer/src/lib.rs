@@ -430,7 +430,15 @@ fn validate_raw_image(
 /// 24 = WebP image sources and native foreground metadata are required by lazy layouts.
 // 28 = unquantized float32 SdfQuad fields and bounded fail-closed shading.
 // 30 = grayscale Image tint with preserved alpha.
-pub const IR_CAPABILITY: u32 = 30;
+/// 31 = signed UnityImage/UnitySubscene `object_scale` and SdfShape `sdf_scale`: a negative axis
+/// mirrors the raster about its centre before the rotation, as Unity draws a negative
+/// localScale. A capability-29 wheel rejects such a node, so the whole scene fails instead of
+/// drawing the element unmirrored.
+/// 32 = optional UnityImage `tint` (custom-profile UI icons are tinted with their colorId). An
+/// older wheel would ignore the unknown field and draw the icon untinted.
+/// 33 = Image `blend: "plus"` (additive light term of the custom-profile can badge material) and
+/// an integral `source_rect` on pillow_lanczos Images (Pillow `crop(box).resize`).
+pub const IR_CAPABILITY: u32 = 33;
 
 /// Capability of the raw `mem:` pixel transport (the tuple forms `extract_mem_image` accepts).
 /// 2 = the six-tuple accepts color type `"a8"` (ColorType::Alpha8, row_bytes == width) for

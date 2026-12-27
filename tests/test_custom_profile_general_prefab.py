@@ -5,6 +5,7 @@ import pytest
 
 from src.sekai.profile.custom_profile.general_prefab import (
     CHARA_LIST,
+    GENERAL_FONT_EB,
     GeneralAssetImageOp,
     GeneralFontRef,
     GeneralPrefabDisplayList,
@@ -15,10 +16,14 @@ from src.sekai.profile.custom_profile.general_prefab import (
     GeneralTextOp,
     GeneralViewportOp,
     PillowGeneralPrefabAdapter,
+    _tmp_autosize,
+    _tmp_wrap_glyphs,
+    _TMPGlyph,
     _wrap_text,
     _wrap_tokens,
     build_general_prefab_display_list,
 )
+from src.sekai.profile.custom_profile.renderer import GENERAL_LABELS, GENERAL_NATIVE_SIZES, GENERAL_PREFAB_PALETTE
 
 FIXTURE_NAME = "<#DAC>星<#B68>雲<#9CF>夏<#FCA>希"
 FIXTURE_COMMENT = "<#DAC>瑞希/<#849>ニーゴ/<#8D4>モモジャン"
@@ -113,104 +118,6 @@ def _build(file_name: str, size: tuple[int, int]) -> GeneralPrefabDisplayList:
     )
     assert display_list is not None
     return display_list
-
-
-def test_edit_user_name_display_list_keeps_fixture_fit_and_unity_geometry() -> None:
-    display_list = _build("EditUserName", (548, 64))
-
-    assert display_list.ops == (
-        GeneralSpriteOp(
-            "bg_base_r16_wh",
-            (0.0, 0.0, 548.0, 64.0),
-            tint=PALETTE.input_tint,
-            sliced_border=(21, 21, 21, 21),
-        ),
-        GeneralTextOp(FIXTURE_NAME, (38, 32), 24, PALETTE.text, "lm"),
-        GeneralSpriteOp(
-            "icon_write_wh",
-            (490.0, 11.0, 532.0, 53.0),
-            tint=PALETTE.dark_tint,
-        ),
-    )
-
-
-def test_x_display_list_keeps_sprite_fallback_order_and_shared_text_layout() -> None:
-    display_list = build_general_prefab_display_list(
-        "X",
-        size=(548, 64),
-        profile_context={"userProfile": {"twitterId": "@sekai_test"}},
-        labels={},
-        metrics=FixtureMetrics(),
-        palette=PALETTE,
-    )
-
-    assert display_list is not None
-    assert display_list.ops == (
-        GeneralSpriteOp(
-            "bg_base_r16_wh",
-            (0.0, 0.0, 548.0, 64.0),
-            tint=PALETTE.input_tint,
-            sliced_border=(21, 21, 21, 21),
-        ),
-        GeneralSpriteChoiceOp(
-            ("x_icon", "icon_twitter_wh"),
-            (7.0, 13.0, 45.0, 51.0),
-            tint=PALETTE.dark_tint,
-            fallback_text=GeneralTextOp("X", (26.0, 32.0), 30, PALETTE.text, "mm"),
-        ),
-        GeneralTextOp("@sekai_test", (85, 32), 30, PALETTE.text, "lm"),
-    )
-
-
-def test_comment_display_list_keeps_literal_tags_wrap_and_geometry() -> None:
-    display_list = _build("Comment", (638, 190))
-
-    assert display_list.ops[:2] == (
-        GeneralTextOp("个性签名", pytest.approx((69.7, 13.5)), 22, PALETTE.label_text, "mm"),
-        GeneralSpriteOp(
-            "bg_base_r16_wh",
-            (0.0, 50.0, 638.0, 190.0),
-            tint=PALETTE.input_tint,
-            sliced_border=(21, 21, 21, 21),
-        ),
-    )
-    assert display_list.ops[2:] == (
-        GeneralTextOp("<#DAC>瑞希/<#849>ニーゴ/<#8D4>", (16, 79), 30, PALETTE.text),
-        GeneralTextOp("モモジャン", (16, 119), 30, PALETTE.text),
-        GeneralSpriteOp(
-            "icon_write_wh",
-            (579.0, 61.0, 621.0, 103.0),
-            tint=PALETTE.dark_tint,
-        ),
-    )
-
-
-def test_total_power_display_list_uses_title_width_for_following_children() -> None:
-    display_list = _build("TotalPower", (752, 76))
-
-    assert display_list.ops == (
-        GeneralTextOp("综合力", (-1.004974365234375, 38.0), 30, PALETTE.label_text, "lm"),
-        GeneralSpriteOp(
-            "bg_base_wh",
-            (101.0, 22.0, 105.0, 54.0),
-            tint=PALETTE.total_line_tint,
-        ),
-        GeneralSpriteOp(
-            "icon_deckPower_wh",
-            (121.0, 17.0, 157.0, 59.0),
-            tint=PALETTE.dark_tint,
-        ),
-        GeneralTextOp("400477", (306.5, 38.0), 32, PALETTE.text, "rm"),
-        GeneralSpriteOp(
-            "btn_circle_h56_wh",
-            pytest.approx((320.6000061035156, 2.0, 392.6000061035156, 74.0)),
-        ),
-        GeneralSpriteOp(
-            "icon_infomation_wh",
-            pytest.approx((352.6000061035156, 22.0, 360.6000061035156, 52.0)),
-            tint=PALETTE.dark_tint,
-        ),
-    )
 
 
 def test_pillow_adapter_replays_ops_in_order_and_reuses_measured_font() -> None:
@@ -309,69 +216,6 @@ def _build_stats(
     )
 
 
-def test_multi_and_challenge_display_lists_preserve_noop_conditions_and_resource_policy(tmp_path: Path) -> None:
-    assert _build_stats("MultiLive", (860, 166), {"userMultiLiveTopScoreCount": "bad"}) is None
-    assert (
-        _build_stats(
-            "ChallengeLive",
-            (860, 178),
-            {"userChallengeLiveSoloResult": {"characterId": 0, "highScore": 0}},
-        )
-        is None
-    )
-
-    multi = _build_stats("MultiLive", (860, 166), {"userMultiLiveTopScoreCount": {}})
-    assert multi is not None
-    assert [op.text for op in multi.ops if isinstance(op, GeneralTextOp)][-2:] == ["SUPER\nSTAR", "0次"]
-
-    icon_path = tmp_path / "chara.png"
-    challenge = _build_stats(
-        "ChallengeLive",
-        (860, 178),
-        {"userChallengeLiveSoloResult": {"characterId": 21, "highScore": 123456}},
-        asset_paths={"challenge_character_icon": icon_path},
-    )
-    assert challenge is not None
-    asset_ops = [op for op in challenge.ops if isinstance(op, GeneralAssetImageOp)]
-    assert asset_ops == [
-        GeneralAssetImageOp(
-            "challenge_character_icon",
-            icon_path,
-            (158, 86, 222, 150),
-            resource_policy="optional",
-        )
-    ]
-
-
-def test_music_display_lists_mark_sprite_fallbacks_and_emit_all_difficulty_cells() -> None:
-    context = {
-        "userMusicDifficultyClearCount": [
-            {"musicDifficultyType": "easy", "liveClear": 11, "fullCombo": 7, "allPerfect": 3},
-            {"musicDifficultyType": "append", "liveClear": 5, "fullCombo": 2, "allPerfect": 1},
-        ]
-    }
-    info = _build_stats("MusicClearInfo", (860, 318), context)
-    assert info is not None
-    fallback_sprites = [op for op in info.ops if isinstance(op, GeneralSpriteOp) and op.resource_policy == "fallback"]
-    assert len(fallback_sprites) == 2
-    assert all(isinstance(op.fallback, GeneralRoundedRectOp) for op in fallback_sprites)
-    values = [op.text for op in info.ops if isinstance(op, GeneralTextOp)]
-    assert values.count("11") == 1
-    assert values.count("7") == 1
-    assert values.count("5") == 1
-    assert values.count("2") == 1
-    assert sum(text in {"EASY", "NORMAL", "HARD", "EXPERT", "MASTER", "APPEND"} for text in values) == 12
-
-    tabs = _build_stats("MusicClearSelectTabInfo", (860, 166), context)
-    assert tabs is not None
-    assert len([op for op in tabs.ops if isinstance(op, GeneralRoundedRectOp)]) == 9
-    assert [op.text for op in tabs.ops if isinstance(op, GeneralTextOp)][:3] == [
-        "完成",
-        "FULL COMBO",
-        "ALL PERFECT",
-    ]
-
-
 def test_pillow_adapter_replays_fallback_and_optional_asset_policy(tmp_path: Path) -> None:
     loaded_path = tmp_path / "loaded.png"
 
@@ -417,116 +261,6 @@ def test_pillow_adapter_replays_fallback_and_optional_asset_policy(tmp_path: Pat
     )
     with pytest.raises(FileNotFoundError, match="required_missing"):
         adapter.render(required_missing)
-
-
-def test_character_rank_display_lists_keep_all_cells_and_exact_scroll_viewport(tmp_path: Path) -> None:
-    profile_context = {
-        "userCharacters": [
-            {"characterId": 21, "characterRank": 86},
-            {"characterId": 17, "characterRank": 104},
-            {"characterId": 20, "characterRank": 136},
-        ],
-        # This data is deliberately irrelevant to the selected character-rank tab.
-        "userChallengeLiveSoloStages": [{"characterId": 21, "rank": 150}],
-    }
-    icon_paths = {
-        f"character_rank_icon:{character_id}": tmp_path / f"{character_id}.png"
-        for _nickname, character_id in CHARA_LIST
-        if character_id is not None
-    }
-    full = _build_stats(
-        "CharacterRankAndChallengeStage",
-        (908, 813),
-        profile_context,
-        asset_paths=icon_paths,
-    )
-    assert full is not None
-    assert len(full.ops) == 108
-    assert full.ops[:4] == (
-        GeneralSpriteOp(
-            "bg_base_r16_wh",
-            (74.0, 24.0, 834.0, 81.0),
-            tint=PALETTE.input_tint,
-            sliced_border=(21, 21, 21, 21),
-        ),
-        GeneralSpriteOp(
-            "bg_base_r16_wh",
-            (74.0, 24.0, 454.0, 81.0),
-            tint=(244, 246, 252, 230),
-            sliced_border=(21, 21, 21, 21),
-        ),
-        GeneralTextOp("角色收藏等级", (264.0, 52.5), 27, PALETTE.text, "mm"),
-        GeneralTextOp("挑战舞台", (644.0, 52.5), 27, (255, 255, 255, 230), "mm"),
-    )
-    assert full.ops[4:8] == (
-        GeneralSpriteOp(
-            "bg_base_round_h64_wh",
-            (55.0, 124.0, 235.0, 189.0),
-            tint=(0.266667, 0.866667, 1.0, 1.0),
-            sliced_border=(37, 0, 37, 0),
-        ),
-        GeneralSpriteOp(
-            "bg_base_circle_h96_wh",
-            (40.0, 104.5, 124.0, 188.5),
-            tint=(0.266667, 0.866667, 1.0, 1.0),
-        ),
-        GeneralAssetImageOp(
-            "character_rank_icon:21",
-            tmp_path / "21.png",
-            (44.0, 108.5, 120.0, 184.5),
-            resource_policy="optional",
-        ),
-        GeneralTextOp("86", (164.5, 157.5), 31, PALETTE.text, "mm"),
-    )
-
-    scroll = _build_stats(
-        "CharacterRankAndChallengeStageScroll",
-        (908, 550),
-        profile_context,
-        asset_paths=icon_paths,
-    )
-    assert scroll is not None
-    assert len(scroll.ops) == 7
-    viewport = scroll.ops[4]
-    assert isinstance(viewport, GeneralViewportOp)
-    assert viewport.offset == (24.0, 104.0)
-    assert viewport.viewport_size == (860, 420)
-    assert viewport.content_size == (860, 685)
-    assert len(viewport.children) == 104
-    assert viewport.children[:4] == (
-        GeneralSpriteOp(
-            "bg_base_round_h64_wh",
-            (31.0, 19.5, 211.0, 84.5),
-            tint=(0.266667, 0.866667, 1.0, 1.0),
-            sliced_border=(37, 0, 37, 0),
-        ),
-        GeneralSpriteOp(
-            "bg_base_circle_h96_wh",
-            (16.0, 0.0, 100.0, 84.0),
-            tint=(0.266667, 0.866667, 1.0, 1.0),
-        ),
-        GeneralAssetImageOp(
-            "character_rank_icon:21",
-            tmp_path / "21.png",
-            (20.0, 4.0, 96.0, 80.0),
-            resource_policy="optional",
-        ),
-        GeneralTextOp("86", (140.5, 53.0), 31, PALETTE.text, "mm"),
-    )
-    assert scroll.ops[-2:] == (
-        GeneralSpriteOp(
-            "bg_base_round_vertical_h6_wh",
-            (885, 104, 891, 524),
-            tint=(0.333333, 0.333333, 0.466667, 0.2),
-            sliced_border=(0, 5, 0, 5),
-        ),
-        GeneralSpriteOp(
-            "bg_base_round_vertical_h8_wh",
-            (884.0, 122.0, 892.0, 239.60000000000002),
-            tint=(0.333333, 0.333333, 0.466667, 1.0),
-            sliced_border=(0, 6, 0, 6),
-        ),
-    )
 
 
 def test_character_rank_builder_does_not_draw_challenge_stage_values() -> None:
@@ -590,3 +324,230 @@ def test_pillow_adapter_replays_all_viewport_children_before_hard_crop() -> None
     assert replayed == ["visible", "fully-clipped"]
     assert image.getpixel((3, 1)) == (255, 0, 0, 255)
     assert image.getpixel((3, 3)) == (0, 0, 0, 0)
+
+
+class AdvanceMetrics:
+    """Half-em Latin / full-em CJK pen advances, so layouts are exact to compute by hand."""
+
+    @staticmethod
+    def _advance(text: str, size: float) -> float:
+        return sum(size * (0.5 if char.isascii() else 1.0) for char in text)
+
+    def text_bbox(self, text: str, font: GeneralFontRef, size: float) -> tuple[float, float, float, float]:
+        del font
+        return (0.0, -0.88 * size, self._advance(text, size), 0.12 * size)
+
+    def text_advance(self, text: str, font: GeneralFontRef, size: float) -> float:
+        del font
+        return self._advance(text, size)
+
+
+def _game(file_name: str, profile_context: dict, **kwargs) -> GeneralPrefabDisplayList:
+    display_list = build_general_prefab_display_list(
+        file_name,
+        size=GENERAL_NATIVE_SIZES[file_name],
+        profile_context=profile_context,
+        labels=GENERAL_LABELS["jp"],
+        metrics=AdvanceMetrics(),
+        palette=GENERAL_PREFAB_PALETTE,
+        **kwargs,
+    )
+    assert display_list is not None
+    return display_list
+
+
+def _texts(display_list: GeneralPrefabDisplayList) -> list[GeneralTextOp]:
+    return [op for op in display_list.ops if isinstance(op, GeneralTextOp)]
+
+
+def _sprites(display_list: GeneralPrefabDisplayList) -> list[GeneralSpriteOp]:
+    return [op for op in display_list.ops if isinstance(op, GeneralSpriteOp)]
+
+
+def test_tmp_autosize_follows_the_textmeshpro_search() -> None:
+    # Fits at the base size: grows by halving towards the upper bound until the bounds meet.
+    assert _tmp_autosize(lambda size: size <= 40.0, 32.0, 18.0, 72.0) == pytest.approx(40.0, abs=0.06)
+    # Overflows at the base size: shrinks towards the lower bound in 1/20 steps.
+    assert _tmp_autosize(lambda size: size <= 24.3, 32.0, 18.0, 32.0) == pytest.approx(24.3, abs=0.06)
+    # Never below the minimum, even when nothing fits.
+    assert _tmp_autosize(lambda size: False, 32.0, 18.0, 32.0) == 18.0
+
+
+def test_tmp_wrap_uses_the_game_line_breaking_rules() -> None:
+    def wrap(text: str, width: float) -> list[str]:
+        glyphs = [_TMPGlyph(char, 10.0, (0, 0, 0, 255)) for char in text]
+        lines = _tmp_wrap_glyphs(glyphs, lambda line: sum(10.0 for _ in line), width)
+        return ["".join(glyph.char for glyph in line) for line in lines]
+
+    # Break after a space; the breaking space takes no room at the line end.
+    assert wrap("ab cd", 30.0) == ["ab", "cd"]
+    # CJK characters break anywhere...
+    assert wrap("一二三四", 20.0) == ["一二", "三四"]
+    # ...but a following character ("。") never starts a line, so the break moves back.
+    assert wrap("一二。四", 20.0) == ["一", "二。", "四"]
+    # A leading character ("「") never ends a line.
+    assert wrap("一「二三", 20.0) == ["一", "「二", "三"]
+    # The first word of a line splits by character when it cannot fit.
+    assert wrap("abcdef", 30.0) == ["abc", "def"]
+
+
+def test_edit_user_name_renders_tmp_rich_text_colours() -> None:
+    display_list = _game("EditUserName", {"user": {"name": FIXTURE_NAME}})
+
+    assert _sprites(display_list) == [
+        GeneralSpriteOp(
+            "bg_base_r16_wh",
+            (0.0, 0.0, 548.0, 64.0),
+            tint=GENERAL_PREFAB_PALETTE.input_tint,
+            sliced_border=(21, 21, 21, 21),
+        )
+    ]
+    texts = _texts(display_list)
+    # <#DAC> etc. are TMP colour tags (the name TextBox has rich text on), never drawn as text.
+    assert [(op.text, op.fill) for op in texts] == [
+        ("星", (221, 170, 204, 255)),
+        ("雲", (187, 102, 136, 255)),
+        ("夏", (153, 204, 255, 255)),
+        ("希", (255, 204, 170, 255)),
+    ]
+    assert [op.pos[0] for op in texts] == [38.0, 70.0, 102.0, 134.0]
+    assert [op.pos[1] for op in texts] == pytest.approx([32.0 + 0.38 * 32] * 4)
+    assert {op.anchor for op in texts} == {"ls"}
+
+
+def test_x_always_draws_logo_id_and_button() -> None:
+    display_list = _game("X", {"userProfile": {"twitterId": "sekai_test"}})
+
+    assert [op.name for op in _sprites(display_list)] == ["bg_base_r16_wh", "icon_X", "btn_round_h56_wh"]
+    texts = _texts(display_list)
+    assert [op.text for op in texts] == ["@", "sekai_test", "Xへ"]
+    assert texts[0].anchor == "ms"
+    assert texts[0].pos[0] == pytest.approx(109.0)
+    assert texts[1].anchor == "ls"
+    assert texts[1].pos[0] == pytest.approx(127.25)
+    assert texts[1].size == 32.0
+    assert texts[2].font == GENERAL_FONT_EB
+    assert texts[2].pos[0] == pytest.approx(692.5)
+
+    long_id = _game("X", {"userProfile": {"twitterId": "x" * 40}})
+    # Auto-size 18..32: 40 half-em glyphs need 17.8 px to fit 356.5 px, so the minimum wins.
+    assert _texts(long_id)[1].size == 18.0
+
+
+def test_comment_wraps_with_tmp_spacing_and_keeps_rich_text() -> None:
+    display_list = _game("Comment", {"userProfile": {"word": "<#f00>赤</color>" + "あ" * 20}})
+
+    title = _texts(display_list)[0]
+    assert (title.text, title.font, title.letter_spacing) == ("ひと言", GENERAL_FONT_EB, pytest.approx(-1.6))
+    assert _sprites(display_list)[0].rect == (0.0, 50.0, 638.0, 190.5)
+    body = _texts(display_list)[1:]
+    assert (body[0].text, body[0].fill) == ("赤", (255, 0, 0, 255))
+    # Top-left text: first baseline = top + 0.88 em; line advance = (2.0 - 0.80) em.
+    assert body[0].pos == (16.0, pytest.approx(79.0 + 0.88 * 32))
+    spacing = 15.25 * 0.32
+    per_line = int((562.0 + spacing) // (32.0 + spacing))
+    assert body[1].text == "あ" * (per_line - 1)
+    assert body[2].pos[1] == pytest.approx(body[1].pos[1] + 1.2 * 32)
+    assert [op.letter_spacing for op in body] == pytest.approx([spacing] * len(body))
+
+
+def test_total_power_shows_the_current_event_limit() -> None:
+    plain = _game("TotalPower", {"totalPower": {"totalPower": 400477}})
+    assert [op.name for op in _sprites(plain)] == [
+        "bg_base_wh",
+        "icon_deckPower_wh",
+        "btn_circle_h56_wh",
+        "icon_infomation_wh",
+    ]
+    assert [(op.text, op.anchor, op.pos[0]) for op in _texts(plain)] == [
+        ("総合力", "ms", 47.0),
+        ("400477", "rs", 312.5),
+    ]
+
+    limited = _game("TotalPower", {"totalPower": {"totalPower": 400477}}, total_power_limit=336000)
+    texts = _texts(limited)
+    assert [op.text for op in texts] == ["総合力", "イベント制限", "336000"]
+    assert texts[2].fill == (255, 51, 102, 255)
+    assert any(op.name == "bg_base_r8_wh" and op.tint == (255, 51, 102, 255) for op in _sprites(limited))
+
+    not_limited = _game("TotalPower", {"totalPower": {"totalPower": 300000}}, total_power_limit=336000)
+    assert [op.text for op in _texts(not_limited)] == ["総合力", "300000"]
+
+
+def test_multi_and_challenge_live_follow_their_views(tmp_path: Path) -> None:
+    multi = _game("MultiLive", {"userMultiLiveTopScoreCount": {"mvp": 12, "superStar": 3}})
+    assert [op.text for op in _texts(multi)] == ["みんなでライブ", "MVP", "12回", "SUPER", "STAR", "3回"]
+    empty = _game("MultiLive", {"userMultiLiveTopScoreCount": "bad"})
+    assert [op.text for op in _texts(empty)][-1] == "回"
+
+    icon = tmp_path / "chara.png"
+    challenge = _game(
+        "ChallengeLive",
+        {"userChallengeLiveSoloResult": {"characterId": 21, "highScore": 123456}},
+        asset_paths={"challenge_character_icon": icon},
+    )
+    assert [op for op in challenge.ops if isinstance(op, GeneralAssetImageOp)] == [
+        GeneralAssetImageOp("challenge_character_icon", icon, (164.0, 79.5, 250.0, 165.5), resource_policy="optional")
+    ]
+    assert _texts(challenge)[-1].text == "123456"
+    none = _game("ChallengeLive", {"userChallengeLiveSoloResult": {"characterId": 0, "highScore": 0}})
+    assert not [op for op in none.ops if isinstance(op, GeneralAssetImageOp)]
+    assert _texts(none)[-1].text == "0"
+
+
+def test_music_clear_info_draws_every_difficulty_and_the_append_column() -> None:
+    context = {
+        "userMusicDifficultyClearCount": [
+            {"musicDifficultyType": "easy", "liveClear": 11, "fullCombo": 7, "allPerfect": 3},
+            {"musicDifficultyType": "append", "liveClear": 5, "fullCombo": 2, "allPerfect": 1},
+        ]
+    }
+    info = _game("MusicClearInfo", context)
+    texts = [op.text for op in _texts(info)]
+    assert texts[0] == "クリア"
+    assert texts.count("APPEND") == 2
+    assert sum(text in {"EASY", "NORMAL", "HARD", "EXPERT", "MASTER"} for text in texts) == 10
+    assert texts.count("11") == texts.count("7") == texts.count("5") == texts.count("2") == 1
+    assert next(op for op in _sprites(info) if op.name == "music_difficulty_append_tag").rect == (
+        726.0,
+        80.5,
+        854.0,
+        120.5,
+    )
+    dots = [op for op in _sprites(info) if op.name == "line_dot_h4_wh_v"]
+    assert len(dots) == 20
+    assert dots[0].rect == (710.0, 155.5, 714.0, 163.5)
+
+    tabs = _game("MusicClearSelectTabInfo", context)
+    tab_texts = _texts(tabs)
+    assert [(op.text, op.fill) for op in tab_texts[:3]] == [
+        ("クリア", (68, 68, 102, 255)),
+        ("フルコンボ", (255, 255, 255, 255)),
+        ("AP", (255, 255, 255, 255)),
+    ]
+    # Only the middle cell keeps its divider line (cell 0 is selected).
+    lines = [op for op in _sprites(tabs) if op.name == "bg_base_wh"]
+    assert [op.rect for op in lines] == [(576.0, pytest.approx(52.625), 580.0, pytest.approx(84.625))]
+
+
+def test_character_rank_tabs_cells_and_scrollbar(tmp_path: Path) -> None:
+    context = {"userCharacters": [{"characterId": 21, "characterRank": 86}]}
+    icons = {
+        f"character_rank_icon:{character_id}": tmp_path / f"{character_id}.png"
+        for _nickname, character_id in CHARA_LIST
+        if character_id is not None
+    }
+    full = _game("CharacterRankAndChallengeStage", context, asset_paths=icons)
+    head = full.ops[:2]
+    assert [op.rect for op in head] == [(74.0, 24.0, 834.0, 81.0), (74.0, 24.0, 454.0, 81.0)]
+    # Two cells with the first selected: no divider line at all.
+    assert not [op for op in _sprites(full) if op.name == "bg_base_wh"]
+    rank = next(op for op in _texts(full) if op.text == "86")
+    assert rank.pos[0] == pytest.approx(164.5)
+
+    scroll = _game("CharacterRankAndChallengeStageScroll", context, asset_paths=icons)
+    viewport = next(op for op in scroll.ops if isinstance(op, GeneralViewportOp))
+    assert viewport.offset == (24.0, 104.0)
+    handle = scroll.ops[-1]
+    assert isinstance(handle, GeneralSpriteOp)
+    assert handle.rect == pytest.approx((884.0, 104.0, 892.0, 104.0 + 0.61314 * 400.0 + 20.0))

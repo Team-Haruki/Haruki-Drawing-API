@@ -61,6 +61,10 @@ class HonorRequest(TimeZoneRequest):
         等级边框图片路径
     medal_img_path : Optional[str]
         称号勋章图片路径（JP 7.0.0 honor_medal；仅普通称号绘制，档位由调用方计算）
+    bonds_color : Optional[str]
+        羁绊称号左侧角色的团体颜色（gameCharacterUnits.colorCode，如 "#33aaee"）
+    bonds_color2 : Optional[str]
+        羁绊称号右侧角色的团体颜色
     """
 
     honor_type: str | None = None
@@ -87,3 +91,5 @@ class HonorRequest(TimeZoneRequest):
     frame_img_path: AssetKey | None = None
     frame_degree_level_img_path: AssetKey | None = None
     medal_img_path: AssetKey | None = None
+    bonds_color: str | None = None
+    bonds_color2: str | None = None

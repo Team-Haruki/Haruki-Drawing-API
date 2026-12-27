@@ -41,6 +41,7 @@ from src.core.pillow_telemetry import (
 )
 from src.sekai.base.image_source import (
     AssetImageRef,
+    EmbeddedImageBytes,
     EncodedImageRef,
     MissingImageRef,
     NativeRasterImageRef,
@@ -229,7 +230,11 @@ class IRPainter(PaintContext):
         entry = self._mem_by_id.get(id(img))
         if entry is not None and entry[0] is img:
             return f"mem:{entry[1]}"
-        key = f"m{len(self._mem_images)}"
+        if isinstance(img.data, EmbeddedImageBytes):
+            # Package constant: a stable, content-naming key (fragment cache keys see the name).
+            key = f"embedded.{img.data.name}"
+        else:
+            key = f"m{len(self._mem_images)}"
         # Plain bytes → decoded Rust-side (MemImage::Encoded); no Python decode at all.
         self._mem_images[key] = img.data
         self._mem_by_id[id(img)] = (img, key)
@@ -269,7 +274,10 @@ class IRPainter(PaintContext):
             entry = self._mem_by_id.get(id(img))
             if entry is not None and entry[0] is img:
                 return f"mem:{entry[1]}"
-            key = f"m{len(self._mem_images)}"
+            if isinstance(img, EncodedImageRef) and isinstance(img.data, EmbeddedImageBytes):
+                key = f"embedded.{img.data.name}"  # package constant, see EmbeddedImageBytes
+            else:
+                key = f"m{len(self._mem_images)}"
             # Encoded inputs decode in Rust; cached immutable pixels use zero-copy raw transport.
             self._mem_images[key] = native_image_memory(img)
             self._mem_by_id[id(img)] = (img, key)

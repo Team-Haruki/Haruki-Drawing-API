@@ -113,9 +113,24 @@ def test_honor_deck_panel_is_optional_and_has_no_fallback():
     assert without_panel.panel is None
 
 
-def test_honor_deck_plan_requires_at_least_one_profile_row():
-    assert build_honor_deck_plan(None) is None
-    assert build_honor_deck_plan([]) is None
+def test_honor_deck_plan_without_rows_keeps_the_panel_and_empty_placeholders():
+    for rows in (None, []):
+        plan = build_honor_deck_plan(rows)
+        assert plan.slots == ()
+        assert plan.panel is not None
+        assert [(empty.index, empty.target_rect) for empty in plan.empty_slots] == [
+            (0, (13.5, 49.5, 393.5, 129.5)),
+            (1, (401.5, 49.5, 581.5, 129.5)),
+            (2, (589.5, 49.5, 769.5, 129.5)),
+        ]
+        assert {empty.sprite_name for empty in plan.empty_slots} == {"bg_base_round_h80_wh"}
+        assert {empty.tint for empty in plan.empty_slots} == {(0.6902, 0.7373, 0.7843, 1.0)}
+
+
+def test_honor_deck_plan_fills_only_the_slots_without_rows():
+    plan = build_honor_deck_plan([{"seq": 1, "honorId": 80, "honorLevel": 2}])
+    assert [slot.index for slot in plan.slots] == [0]
+    assert [empty.index for empty in plan.empty_slots] == [1, 2]
 
 
 def test_honor_deck_plan_rejects_non_mapping_rows():

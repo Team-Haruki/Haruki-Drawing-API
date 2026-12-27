@@ -8,12 +8,38 @@ import json
 import math
 import re
 import struct
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from src.core.path_safety import resolve_cli_path
+from src.sekai.profile.custom_profile.tmp_markup import (
+    TMP_ACCEPTED_TAG_NAMES,
+    TMP_NAMED_COLORS,
+    UNIT_FONT_UNITS,
+    UNIT_PERCENTAGE,
+    UNIT_PIXELS,
+    VALUE_COLOR,
+    VALUE_NONE,
+    VALUE_NUMERIC,
+    VALUE_STRING,
+    TMPTag,
+    convert_tmp_float,
+    preprocess_tmp_text,
+    tmp_hex_chars_to_color,
+    tmp_attribute_parameters,
+    tmp_hex_range_to_color,
+    tokenize_tmp_tag,
+)
+from src.sekai.profile.custom_profile.tmp_sprites import (
+    TMP_SPRITE_ASSET_RESOURCE_NAME,
+    TMP_SPRITE_BY_NAME_HASH,
+    TMP_SPRITE_BY_UNICODE,
+    TMP_SPRITE_CHARACTERS,
+    TMPSpriteRef,
+    tmp_simple_hash,
+)
 
 
 DEFAULT_PROFILE = Path("/Users/deseer/PycharmProjects/metadata/profile.json")
@@ -56,6 +82,78 @@ class TextStyle:
     line_indent_percent: float | None = None
     pos: float | None = None
     pos_percent: float | None = None
+    # Horizontal advance of a TMP <space> tag; only set on TMP_SPACE_SENTINEL runs.
+    space_advance: float = 0.0
+    # <line-height=N%>: N/100 of the font face line height at the current size.
+    line_height_percent: float | None = None
+    # TMP m_underlineColor / m_strikethroughColor ("#rrggbbaa") when the character was laid out;
+    # None means the text colour. Only read while ``underline`` / ``strike`` is set.
+    underline_color: str | None = None
+    strike_color: str | None = None
+    # <mark padding="l,r,t,b">: HighlightState padding in pixels (left, right, top, bottom).
+    mark_padding: tuple[float, float, float, float] | None = None
+    # m_lineJustification set by <align=...> ("left", "right", "center", "justified", "flush");
+    # None keeps the text's own alignment (TextData.type).
+    justify: str | None = None
+    # m_marginLeft / m_marginRight from <margin>, <margin-left>, <margin-right> (None = 0).
+    margin_left: "TMPMarginLength | None" = None
+    margin_right: "TMPMarginLength | None" = None
+    # m_width from <width=N> in pixels, or <width=N%> as a fraction of the margin width.
+    text_width: float | None = None
+    text_width_percent: float | None = None
+    # A sprite element (EmojiOne): only set on TMP_SPRITE_SENTINEL runs.
+    sprite: "TMPSpriteRef | None" = None
+    # TMP's m_fontScaleMultiplier (<sup> / <sub>). ``size`` already includes it; sprites, which
+    # TMP scales from m_currentFontSize alone, and the adjusted line ascender divide it back out.
+    script_scale: float = 1.0
+    # m_ItalicAngle from <i angle=N>; None is the font asset's italicStyle (plain <i>).
+    italic_angle: int | None = None
+
+
+@dataclass(frozen=True)
+class TMPMarginLength:
+    """A <margin> length as TMP_Text.ValidateHtmlTag computes it, resolved against the margin width.
+
+    Pixel and em values are already clamped to zero or more. A percentage is
+    ``(m_marginWidth - (m_width != -1 ? m_width : 0)) * value / 100``, with m_width as it stood when
+    the tag was read (``width_px`` / ``width_percent``), clamped to zero or more after resolving.
+    """
+
+    value: float
+    percent: bool = False
+    width_px: float | None = None
+    width_percent: float | None = None
+
+    def resolve(self, margin_width: float) -> float:
+        if not self.percent:
+            return self.value
+        width = tmp_text_width(self.width_px, self.width_percent, margin_width)
+        resolved = (margin_width - (width if width is not None else 0.0)) * self.value
+        return resolved if resolved >= 0.0 else 0.0
+
+
+def tmp_text_width(width_px: float | None, width_percent: float | None, margin_width: float) -> float | None:
+    """m_width: <width=N> pixels or N% of m_marginWidth; None when unset (TMP's -1 sentinel)."""
+
+    if width_px is not None:
+        width = width_px
+    elif width_percent is not None:
+        width = margin_width * width_percent
+    else:
+        return None
+    return None if width == -1.0 else width
+
+
+# A <space=N> tag moves the pen without adding a character. It is carried as a one-character run of
+# this sentinel (U+0000 cannot reach layout: TMP truncates text at the first NUL).
+TMP_SPACE_SENTINEL = "\x00"
+# A <pos=N> tag sets the pen to N once (m_xAdvance = N); carried the same way, with the target in
+# TextStyle.pos (pixels) or TextStyle.pos_percent (fraction of the margin width).
+TMP_POS_SENTINEL = "\x01"
+TMP_PEN_SENTINELS = frozenset({TMP_SPACE_SENTINEL, TMP_POS_SENTINEL})
+# A sprite element (<sprite> tag or an EmojiOne code point): one character of this sentinel per
+# sprite, with TextStyle.sprite naming it. TMP keeps a sprite as one visible character too.
+TMP_SPRITE_SENTINEL = "\x02"
 
 
 @dataclass(frozen=True)
@@ -66,7 +164,9 @@ class TextRun:
 
 @dataclass(frozen=True)
 class TextBreak:
-    pass
+    # The character that ended the line: LF, VT, U+2028 or U+2029 (TMP justifies a line that ends
+    # in U+2028 / U+2029, which are not control characters, but not one that ends in LF / VT).
+    char: str = "\n"
 
 
 @dataclass(frozen=True)
@@ -333,12 +433,14 @@ def apply_tmp_simple_tag(tag_l: str, style: TextStyle) -> TextStyle | object:
             style,
             voffset=style.voffset + style.size * TMP_SUPERSCRIPT_OFFSET_FACTOR,
             size=style.size * TMP_SUPERSCRIPT_SIZE,
+            script_scale=style.script_scale * TMP_SUPERSCRIPT_SIZE,
         )
     if tag_l == "sub":
         return replace(
             style,
             voffset=style.voffset + style.size * TMP_SUBSCRIPT_OFFSET_FACTOR,
             size=style.size * TMP_SUBSCRIPT_SIZE,
+            script_scale=style.script_scale * TMP_SUBSCRIPT_SIZE,
         )
     if tag_l == "b":
         return replace(style, bold=True)
@@ -433,18 +535,18 @@ def restore_tmp_tag_kind(style: TextStyle, previous: TextStyle, kind: str) -> Te
         return replace(style, color=previous.color, alpha=previous.alpha)
     updates = {
         "alpha": {"alpha": previous.alpha},
-        "size": {"size": previous.size},
+        "size": {"size": previous.size / (previous.script_scale or 1.0) * style.script_scale},
         "scale": {"scale_x": 1.0, "rotate": 0.0},
         "cspace": {"cspace": 0.0},
         "mspace": {"mspace": None},
         "indent": {"indent": previous.indent, "indent_percent": previous.indent_percent},
         "line-indent": {"line_indent": 0.0, "line_indent_percent": None},
-        "line-height": {"line_height": None},
+        "line-height": {"line_height": None, "line_height_percent": None},
         "rotate": {"scale_x": 1.0, "rotate": 0.0},
         "voffset": {"voffset": 0.0},
-        "mark": {"mark_color": previous.mark_color},
+        "mark": {"mark_color": previous.mark_color, "mark_padding": previous.mark_padding},
         "b": {"bold": previous.bold},
-        "i": {"italic": previous.italic},
+        "i": {"italic": previous.italic, "italic_angle": previous.italic_angle},
         "u": {"underline": previous.underline},
         "s": {"strike": previous.strike},
         "pos": {"pos": previous.pos, "pos_percent": previous.pos_percent},
@@ -452,7 +554,8 @@ def restore_tmp_tag_kind(style: TextStyle, previous: TextStyle, kind: str) -> Te
     if updates is not None:
         return replace(style, **updates)
     if kind in {"sup", "sub"}:
-        return replace(style, size=previous.size, voffset=previous.voffset)
+        # </sup> / </sub>: m_fontScaleMultiplier /= script size, m_baselineOffset = stack.Pop().
+        return replace(style, size=previous.size, voffset=previous.voffset, script_scale=previous.script_scale)
     if kind in {
         "nobr",
         "noparse",
@@ -482,90 +585,693 @@ def flush_tmp_text_buffer(runs: list[TextToken], buf: list[str], style: TextStyl
     buf.clear()
 
 
-def close_tmp_text_tag(
-    tag_l: str,
-    style: TextStyle,
-    base_style: TextStyle,
-    stacks: dict[str, list[TextStyle]],
-    runs: list[TextToken],
-    buf: list[str],
-) -> TextStyle | object:
-    kind = tmp_tag_kind(tag_l)
-    if kind is None:
+# Fonts and materials the game can load through Resources "Fonts & Materials/<name>" (7.1.0 Resources
+# container). <font>/<material> tags naming anything else are invalid in TMP and stay literal text.
+TMP_GAME_RESOURCE_FONTS = frozenset({"fot-rodinntlgpro-db_live", "liberationsans sdf", "liberationsans sdf - fallback"})
+TMP_GAME_RESOURCE_MATERIALS = TMP_GAME_RESOURCE_FONTS | frozenset(
+    {
+        "fot-rodinntlgpro-db_livepreset",
+        "fot-rodinntlgpro-db_livepreview",
+        "liberationsans sdf - drop shadow",
+        "liberationsans sdf - outline",
+    }
+)
+TMP_SMALLCAPS_SCALE = 0.8
+TMP_LINE_BREAK_CHARS = frozenset({"\n", "\x0b", "\u2028", "\u2029"})
+TMP_DEFAULT_HIGHLIGHT = (255, 255, 0, 64)
+
+
+def _rgba_hex(rgba: tuple[int, int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}{:02x}".format(*rgba)
+
+
+def _style_with_rgba(style: TextStyle, rgba: tuple[int, int, int, int]) -> TextStyle:
+    r, g, b, a = rgba
+    return replace(style, color=f"#{r:02x}{g:02x}{b:02x}", alpha=a / 255.0)
+
+
+@dataclass
+class _TMPParseState:
+    base_style: TextStyle
+    style: TextStyle
+    runs: list[TextToken]
+    buf: list[str]
+    stacks: dict[str, list[TextStyle]]
+    no_parsing: bool = False
+    upper_case: int = 0
+    lower_case: int = 0
+    small_caps: int = 0
+    # m_underlineColorStack / m_strikethroughColorStack (TMP_TextProcessingStack semantics).
+    underline_colors: "_TMPColorStack | None" = None
+    strike_colors: "_TMPColorStack | None" = None
+    # m_lineJustificationStack (default = the text's own alignment, None here).
+    justify_stack: "_TMPColorStack | None" = None
+    # m_tintSprite: set by every <sprite> tag, kept for the unicode sprites that follow.
+    sprite_tint: bool = False
+    # m_fontStyleStack counts of Superscript / Subscript, and m_baselineOffsetStack, which
+    # <sup> and <sub> share.
+    script_counts: dict[str, int] = field(default_factory=dict)
+    script_offsets: list[float] = field(default_factory=list)
+
+
+class _TMPColorStack:
+    """TMP_TextProcessingStack<Color32>: SetDefault / Add / Remove as TMP 3.0.6 uses them.
+
+    Remove never drops below the default item, and returns the new current item.
+    """
+
+    def __init__(self, default: str | None, capacity: int | None = None) -> None:
+        self.items = [default]
+        self.index = 1
+        # Stacks built over a fixed array (m_lineJustificationStack has 16 slots) ignore Add past it.
+        self.capacity = capacity
+
+    def add(self, item: str | None) -> None:
+        if self.capacity is not None and self.index >= self.capacity:
+            return
+        del self.items[self.index :]
+        self.items.append(item)
+        self.index += 1
+
+    def remove(self) -> str:
+        self.index -= 1
+        if self.index <= 0:
+            self.index = 1
+            return self.items[0]
+        return self.items[self.index - 1]
+
+
+def _html_rgba(style: TextStyle) -> tuple[int, int, int, int]:
+    value = style.color.lstrip("#")
+    r, g, b = (int(value[i : i + 2], 16) for i in (0, 2, 4))
+    return r, g, b, max(0, min(255, round(style.alpha * 255)))
+
+
+def _open_kind(state: _TMPParseState, kind: str, next_style: TextStyle) -> bool:
+    if next_style != state.style:
+        flush_tmp_text_buffer(state.runs, state.buf, state.style)
+        state.runs.append(TextStyleMarker(next_style))
+    state.stacks.setdefault(kind, []).append(state.style)
+    state.style = next_style
+    return True
+
+
+def _close_kind(state: _TMPParseState, kind: str) -> bool:
+    stack = state.stacks.get(kind)
+    previous = stack.pop() if stack else state.base_style
+    restored = restore_tmp_tag_kind(state.style, previous, kind)
+    if restored != state.style:
+        flush_tmp_text_buffer(state.runs, state.buf, state.style)
+        state.runs.append(TextStyleMarker(restored))
+    state.style = restored
+    return True
+
+
+def _decrement(value: int) -> int:
+    return value - 1 if value > 0 else 0
+
+
+def _length_value(tag: TMPTag, style: TextStyle, *, percent_ok: bool) -> float | None | object:
+    """px / em(current size) value; INVALID_TMP_TAG for a rejected value or a disallowed percentage."""
+    value = tag.number()
+    if value is None:
         return INVALID_TMP_TAG
-    flush_tmp_text_buffer(runs, buf, style)
-    stack = stacks.get(kind)
-    previous = stack.pop() if stack else base_style
-    restored = restore_tmp_tag_kind(style, previous, kind)
-    runs.append(TextStyleMarker(restored))
-    return restored
+    if tag.unit == UNIT_FONT_UNITS:
+        return value * style.size
+    if tag.unit == UNIT_PERCENTAGE:
+        return None if percent_ok else INVALID_TMP_TAG
+    return value
 
 
-def open_tmp_text_tag(
-    tag: str,
-    style: TextStyle,
-    stacks: dict[str, list[TextStyle]],
-    runs: list[TextToken],
-    buf: list[str],
-) -> TextStyle | object:
-    next_style = apply_tmp_tag(tag, style)
-    if next_style is INVALID_TMP_TAG:
-        return INVALID_TMP_TAG
-    if next_style is None or next_style == style:
-        return style
-    flush_tmp_text_buffer(runs, buf, style)
-    kind = tmp_tag_kind(tag)
-    if kind is not None:
-        stacks.setdefault(kind, []).append(style)
-    runs.append(TextStyleMarker(next_style))
-    return next_style
+def _apply_size(tag: TMPTag, state: _TMPParseState) -> bool:
+    value = tag.number()
+    if value is None:
+        return False
+    base = state.base_style.size
+    if tag.unit == UNIT_PIXELS:
+        size = base + value if tag.chars[5:6] in {"+", "-"} else value
+    elif tag.unit == UNIT_FONT_UNITS:
+        size = base * value
+    else:
+        size = base * value / 100.0
+    # m_currentFontSize; the drawn size keeps m_fontScaleMultiplier (<sup> / <sub>).
+    return _open_kind(state, "size", replace(state.style, size=size * state.style.script_scale))
 
 
-def consume_tmp_text_tag(
-    tag: str,
-    style: TextStyle,
-    base_style: TextStyle,
-    stacks: dict[str, list[TextStyle]],
-    runs: list[TextToken],
-    buf: list[str],
-) -> TextStyle | object:
-    tag_l = tag.lower().rstrip("/")
-    if tag_l == "br":
-        flush_tmp_text_buffer(runs, buf, style)
-        runs.append(TextBreak())
-        return style
-    if tag_l.startswith("/"):
-        return close_tmp_text_tag(tag_l, style, base_style, stacks, runs, buf)
-    return open_tmp_text_tag(tag, style, stacks, runs, buf)
+def _apply_color(tag: TMPTag, state: _TMPParseState) -> bool:
+    count = len(tag.chars)
+    if tag.chars[6:7] == "#" and count in {10, 11, 13, 15}:
+        rgba = tmp_hex_chars_to_color(tag.chars, count)
+    else:
+        rgba = TMP_NAMED_COLORS.get(tag.value()) if tag.attribute(0).value_type == VALUE_STRING else None
+        if rgba is None:
+            return False
+    return _open_kind(state, "color", _style_with_rgba(state.style, rgba))
+
+
+def _apply_mark(tag: TMPTag, state: _TMPParseState) -> bool:
+    rgba = TMP_DEFAULT_HIGHLIGHT
+    padding: tuple[float, float, float, float] | None = None
+    for index, attr in enumerate(tag.attributes):
+        if index > 0 and not attr.name:
+            break
+        name = attr.name
+        if name in {"mark", "MARK"}:
+            if attr.value_type == VALUE_COLOR:
+                first = tag.attribute(0)
+                rgba = tmp_hex_range_to_color(tag.chars, first.value_start, first.value_length)
+        elif name in {"color", "COLOR"}:
+            rgba = tmp_hex_range_to_color(tag.chars, attr.value_start, attr.value_length)
+        elif name == "padding":
+            params = tmp_attribute_parameters(tag.chars, attr.value_start, attr.value_length)
+            if len(params) != 4:
+                return False
+            # TMP_Offset(left, right, top, bottom) * m_fontSize * 0.01
+            padding = tuple(value * state.style.size * 0.01 for value in params)
+    alpha = min(round(state.style.alpha * 255), rgba[3])
+    return _open_kind(
+        state,
+        "mark",
+        replace(state.style, mark_color=_rgba_hex((*rgba[:3], alpha)), mark_padding=padding),
+    )
+
+
+def _open_line_style(tag: TMPTag, state: _TMPParseState, key: str) -> bool:
+    """<u> / <s>: the style flag plus m_underlineColor / m_strikethroughColor.
+
+    The colour is the second attribute when it is named color/COLOR, its alpha capped by the
+    current text alpha; otherwise the text colour at the tag.
+    """
+    html = _html_rgba(state.style)
+    attr = tag.attribute(1)
+    if attr.name in {"color", "COLOR"}:
+        rgba = tmp_hex_range_to_color(tag.chars, attr.value_start, attr.value_length)
+        color = _rgba_hex((*rgba[:3], min(html[3], rgba[3])))
+    else:
+        color = _rgba_hex(html)
+    if key == "u":
+        state.underline_colors.add(color)
+        next_style = replace(state.style, underline=True, underline_color=color)
+    else:
+        state.strike_colors.add(color)
+        next_style = replace(state.style, strike=True, strike_color=color)
+    return _open_kind(state, key, next_style)
+
+
+def _close_line_style(state: _TMPParseState, key: str) -> bool:
+    _close_kind(state, key[1:])
+    if key == "/u":
+        # TMP 3.0.6 pops the underline colour stack twice for </u> (component style has no underline).
+        state.underline_colors.remove()
+        color = state.underline_colors.remove()
+        next_style = replace(state.style, underline_color=color)
+    else:
+        color = state.strike_colors.remove()
+        next_style = replace(state.style, strike_color=color)
+    if next_style != state.style:
+        flush_tmp_text_buffer(state.runs, state.buf, state.style)
+        state.runs.append(TextStyleMarker(next_style))
+        state.style = next_style
+    return True
+
+
+def _apply_space(tag: TMPTag, state: _TMPParseState) -> bool:
+    value = _length_value(tag, state.style, percent_ok=False)
+    if value is INVALID_TMP_TAG:
+        return False
+    if value:
+        flush_tmp_text_buffer(state.runs, state.buf, state.style)
+        state.runs.append(TextRun(TMP_SPACE_SENTINEL, replace(state.style, space_advance=float(value))))
+    return True
+
+
+def _apply_indent(tag: TMPTag, state: _TMPParseState, *, line: bool) -> bool:
+    value = tag.number()
+    if value is None:
+        return False
+    if tag.unit == UNIT_PERCENTAGE:
+        if line:
+            next_style = replace(state.style, line_indent=0.0, line_indent_percent=value / 100.0)
+        else:
+            next_style = replace(state.style, indent=0.0, indent_percent=value / 100.0)
+    else:
+        amount = value * state.style.size if tag.unit == UNIT_FONT_UNITS else value
+        if line:
+            next_style = replace(state.style, line_indent=amount, line_indent_percent=None)
+        else:
+            next_style = replace(state.style, indent=amount, indent_percent=None)
+    _open_kind(state, "line-indent" if line else "indent", next_style)
+    # The tags also move the pen where they stand: <indent> sets m_xAdvance = indent, <line-indent>
+    # adds to it. Later lines start at indent + line-indent (StyledLine.start_style).
+    if line:
+        if tag.unit != UNIT_PERCENTAGE and next_style.line_indent:
+            # (A percentage line-indent is not moved mid-line: its margin width is unknown here.)
+            flush_tmp_text_buffer(state.runs, state.buf, state.style)
+            state.runs.append(TextRun(TMP_SPACE_SENTINEL, replace(next_style, space_advance=next_style.line_indent)))
+    else:
+        if tag.unit == UNIT_PERCENTAGE:
+            target = replace(next_style, pos=0.0, pos_percent=next_style.indent_percent)
+        else:
+            target = replace(next_style, pos=next_style.indent, pos_percent=None)
+        flush_tmp_text_buffer(state.runs, state.buf, state.style)
+        state.runs.append(TextRun(TMP_POS_SENTINEL, target))
+    return True
+
+
+def _apply_line_height(tag: TMPTag, state: _TMPParseState) -> bool:
+    value = tag.number()
+    if value is None:
+        return False
+    if tag.unit == UNIT_PERCENTAGE:
+        next_style = replace(state.style, line_height=None, line_height_percent=value / 100.0)
+    else:
+        amount = value * state.style.size if tag.unit == UNIT_FONT_UNITS else value
+        next_style = replace(state.style, line_height=amount, line_height_percent=None)
+    return _open_kind(state, "line-height", next_style)
+
+
+def _apply_pos(tag: TMPTag, state: _TMPParseState) -> bool:
+    value = tag.number()
+    if value is None:
+        return False
+    if tag.unit == UNIT_PERCENTAGE:
+        target = replace(state.style, pos=0.0, pos_percent=value / 100.0)
+    else:
+        amount = value * state.style.size if tag.unit == UNIT_FONT_UNITS else value
+        target = replace(state.style, pos=amount, pos_percent=None)
+    flush_tmp_text_buffer(state.runs, state.buf, state.style)
+    state.runs.append(TextRun(TMP_POS_SENTINEL, target))
+    return True
+
+
+def _open_script(state: _TMPParseState, kind: str) -> bool:
+    """<sup> / <sub>: m_fontScaleMultiplier *= size, push m_baselineOffset, then raise / lower it."""
+
+    state.script_offsets.append(state.style.voffset)
+    state.script_counts[kind] = state.script_counts.get(kind, 0) + 1
+    return _set_style(state, apply_tmp_simple_tag(kind, state.style))
+
+
+def _close_script(state: _TMPParseState, kind: str) -> bool:
+    """</sup> / </sub>: only while that style is on; pops the shared baseline-offset stack.
+
+    A closing tag of the other kind (``<sup>a</sub>``) is consumed and changes nothing.
+    """
+
+    count = state.script_counts.get(kind, 0)
+    if count <= 0:
+        return True
+    state.script_counts[kind] = count - 1
+    style = state.style
+    if style.script_scale < 1.0:
+        factor = TMP_SUPERSCRIPT_SIZE if kind == "sup" else TMP_SUBSCRIPT_SIZE
+        voffset = state.script_offsets.pop() if state.script_offsets else 0.0
+        style = replace(style, size=style.size / factor, script_scale=style.script_scale / factor, voffset=voffset)
+    return _set_style(state, style)
+
+
+def _set_style(state: _TMPParseState, next_style: TextStyle) -> bool:
+    if next_style != state.style:
+        flush_tmp_text_buffer(state.runs, state.buf, state.style)
+        state.runs.append(TextStyleMarker(next_style))
+    state.style = next_style
+    return True
+
+
+def _apply_align(tag: TMPTag, state: _TMPParseState) -> bool:
+    """<align=left|right|center|justified|flush>: m_lineJustification, pushed on its stack."""
+
+    value = tag.value()
+    if value not in _TMP_ALIGN_VALUES or tag.attribute(0).value_type != VALUE_STRING:
+        return False
+    state.justify_stack.add(value)
+    return _set_style(state, replace(state.style, justify=value))
+
+
+def _margin_length(value: float, unit: int, state: _TMPParseState) -> TMPMarginLength:
+    style = state.style
+    if unit == UNIT_PERCENTAGE:
+        return TMPMarginLength(
+            value / 100.0, percent=True, width_px=style.text_width, width_percent=style.text_width_percent
+        )
+    amount = value * style.size if unit == UNIT_FONT_UNITS else value
+    return TMPMarginLength(amount if amount >= 0.0 else 0.0)
+
+
+def _apply_margin(tag: TMPTag, state: _TMPParseState, key: str) -> bool:
+    """<margin=N>, <margin left=N right=N>, <margin-left=N>, <margin-right=N> (px, em, %)."""
+
+    style = state.style
+    first = tag.attribute(0)
+    if key != "margin" or first.value_type == VALUE_NUMERIC:
+        value = tag.number()
+        if value is None:
+            return False
+        length = _margin_length(value, tag.unit, state)
+        if key == "margin-left":
+            return _set_style(state, replace(style, margin_left=length))
+        if key == "margin-right":
+            return _set_style(state, replace(style, margin_right=length))
+        return _set_style(state, replace(style, margin_left=length, margin_right=length))
+    if first.value_type != VALUE_NONE:
+        return False
+    left, right = style.margin_left, style.margin_right
+    for attr in tag.attributes[1:]:
+        if not attr.name:
+            break
+        if attr.name not in {"left", "right"}:
+            continue
+        value = convert_tmp_float(tag.chars, attr.value_start, attr.value_length)
+        if value is None:
+            # TMP returns false here, but the margins already set by earlier attributes stay.
+            _set_style(state, replace(style, margin_left=left, margin_right=right))
+            return False
+        length = _margin_length(value, attr.unit, state)
+        if attr.name == "left":
+            left = length
+        else:
+            right = length
+    return _set_style(state, replace(style, margin_left=left, margin_right=right))
+
+
+_TMP_ALIGN_VALUES = frozenset({"left", "right", "center", "justified", "flush"})
+_TMP_CONSUMED_TAGS = frozenset(
+    {
+        "/a",
+        "page",
+        "nobr",
+        "/nobr",
+        "link",
+        "/link",
+        "action",
+        "/action",
+        "/font",
+        "/material",
+        "/gradient",
+        "/font-weight",
+        "/table",
+        "tr",
+        "/tr",
+        "th",
+        "/th",
+        "/pos",
+    }
+)
+_TMP_STYLE_TAGS = {
+    "b": "bold",
+    "u": "underline",
+    "s": "strike",
+}
+
+
+def apply_tmp_markup(tag: TMPTag, state: _TMPParseState) -> bool:
+    """ValidateHtmlTag's dispatch. Returns False when TMP rejects the tag (it is then shown as text)."""
+    name = tag.name
+    if state.no_parsing:
+        if name in {"/noparse", "/NOPARSE"}:
+            state.no_parsing = False
+            return True
+        return False
+    if name in {"/noparse", "/NOPARSE"}:
+        state.no_parsing = False
+        return True
+    chars = tag.chars
+    if chars[:1] == "#":
+        if len(chars) in {4, 5, 7, 9}:
+            return _open_kind(state, "color", _style_with_rgba(state.style, tmp_hex_chars_to_color(chars, len(chars))))
+        return False
+    if name not in TMP_ACCEPTED_TAG_NAMES:
+        return False
+    key = name.lower()
+    style = state.style
+    if key in _TMP_CONSUMED_TAGS:
+        return True
+    if key in {"u", "s"}:
+        return _open_line_style(tag, state, key)
+    if key in {"/u", "/s"}:
+        return _close_line_style(state, key)
+    if key in _TMP_STYLE_TAGS:
+        return _open_kind(state, key, replace(style, **{_TMP_STYLE_TAGS[key]: True}))
+    if key == "i":
+        angle_attr = tag.attribute(1)
+        italic_angle = None
+        if angle_attr.name in {"angle", "ANGLE"}:
+            angle = convert_tmp_float(chars, angle_attr.value_start, angle_attr.value_length)
+            if angle is None or not -180 <= int(angle) <= 180:
+                return False
+            italic_angle = int(angle)
+        return _open_kind(state, "i", replace(style, italic=True, italic_angle=italic_angle))
+    if key in {
+        "/b",
+        "/i",
+        "/mark",
+        "/color",
+        "/size",
+        "/indent",
+        "/line-indent",
+        "/line-height",
+        "/voffset",
+        "/scale",
+        "/rotate",
+        "/cspace",
+        "/mspace",
+    }:
+        return _close_kind(state, key[1:])
+    if key == "mark":
+        return _apply_mark(tag, state)
+    if key in {"sup", "sub"}:
+        return _open_script(state, key)
+    if key in {"/sup", "/sub"}:
+        return _close_script(state, key[1:])
+    if key == "font-weight":
+        return tag.number() is not None
+    if key == "voffset":
+        value = _length_value(tag, style, percent_ok=False)
+        if value is INVALID_TMP_TAG:
+            return False
+        return _open_kind(state, "voffset", replace(style, voffset=float(value)))
+    if key == "pos":
+        return _apply_pos(tag, state)
+    if key == "size":
+        return _apply_size(tag, state)
+    if key == "font":
+        value = tag.value()
+        if value in {"default", "Default"}:
+            return True
+        material = tag.attribute(1)
+        if material.name and material.name not in {"material", "MATERIAL"}:
+            return False
+        if material.name and tag.value(1).lower() not in TMP_GAME_RESOURCE_MATERIALS:
+            return False
+        return value.lower() in TMP_GAME_RESOURCE_FONTS
+    if key == "material":
+        value = tag.value()
+        return value in {"default", "Default"} or value.lower() in TMP_GAME_RESOURCE_MATERIALS
+    if key == "space":
+        return _apply_space(tag, state)
+    if key == "alpha":
+        if tag.attribute(0).value_length != 3:
+            return False
+        alpha = tmp_hex_to_int(chars[7:8] or "f") * 16 + tmp_hex_to_int(chars[8:9] or "f")
+        next_style = replace(style, alpha=alpha / 255.0)
+        if next_style != style:
+            flush_tmp_text_buffer(state.runs, state.buf, style)
+            state.runs.append(TextStyleMarker(next_style))
+        state.style = next_style
+        return True
+    if key == "align":
+        return _apply_align(tag, state)
+    if key == "/align":
+        return _set_style(state, replace(style, justify=state.justify_stack.remove()))
+    if key == "width":
+        value = tag.number()
+        if value is None or tag.unit == UNIT_FONT_UNITS:
+            return False
+        if tag.unit == UNIT_PERCENTAGE:
+            return _set_style(state, replace(style, text_width=None, text_width_percent=value / 100.0))
+        return _set_style(state, replace(style, text_width=value, text_width_percent=None))
+    if key == "/width":
+        return _set_style(state, replace(style, text_width=None, text_width_percent=None))
+    if key == "/margin":
+        return _set_style(state, replace(style, margin_left=None, margin_right=None))
+    if key == "color":
+        return _apply_color(tag, state)
+    if key == "gradient":
+        return False  # the game ships no Resources/Color Gradient Presets
+    if key in {"cspace", "mspace"}:
+        value = _length_value(tag, style, percent_ok=False)
+        if value is INVALID_TMP_TAG:
+            return False
+        field_name = "cspace" if key == "cspace" else "mspace"
+        return _open_kind(state, key, replace(style, **{field_name: float(value)}))
+    if key in {"indent", "line-indent"}:
+        return _apply_indent(tag, state, line=key == "line-indent")
+    if key == "sprite":
+        return _apply_sprite(tag, state)
+    if key in {"lowercase", "uppercase", "allcaps", "smallcaps"}:
+        if key == "lowercase":
+            state.lower_case += 1
+        elif key == "smallcaps":
+            state.small_caps += 1
+        else:
+            state.upper_case += 1
+        return True
+    if key in {"/lowercase", "/uppercase", "/allcaps", "/smallcaps"}:
+        if key == "/lowercase":
+            state.lower_case = _decrement(state.lower_case)
+        elif key == "/smallcaps":
+            state.small_caps = _decrement(state.small_caps)
+        else:
+            state.upper_case = _decrement(state.upper_case)
+        return True
+    if key in {"margin", "margin-left", "margin-right"}:
+        return _apply_margin(tag, state, key)
+    if key == "line-height":
+        return _apply_line_height(tag, state)
+    if key == "noparse":
+        state.no_parsing = True
+        return True
+    if key == "scale":
+        value = tag.number()
+        if value is None:
+            return False
+        return _open_kind(state, "scale", replace(style, scale_x=value, rotate=0.0))
+    if key == "rotate":
+        value = tag.number()
+        if value is None:
+            return False
+        return _open_kind(state, "rotate", replace(style, rotate=value, scale_x=1.0))
+    # <table>, <td>, </td> and <class> are recognised by TMP but rejected.
+    return False
+
+
+def _append_sprite(state: _TMPParseState, sprite: TMPSpriteRef) -> None:
+    flush_tmp_text_buffer(state.runs, state.buf, state.style)
+    state.runs.append(TextRun(TMP_SPRITE_SENTINEL, replace(state.style, sprite=sprite)))
+
+
+def _apply_sprite(tag: TMPTag, state: _TMPParseState) -> bool:
+    """TMP_Text.ValidateHtmlTag <sprite...> against the default sprite asset (EmojiOne).
+
+    <sprite=N>, <sprite name="..">, <sprite index=N>, <sprite="EmojiOne" ...> plus tint / color / anim.
+    A rejected tag stays literal text.
+    """
+
+    first = tag.attribute(0)
+    sprite_index = -1
+    if first.value_type not in {VALUE_NONE, VALUE_NUMERIC}:
+        # A named sprite asset: Resources.Load("Sprite Assets/" + name), case-insensitive in Unity;
+        # the client ships only Sprite Assets/EmojiOne. (A colour value lands here as well and fails.)
+        if tag.value().lower() != TMP_SPRITE_ASSET_RESOURCE_NAME:
+            return False
+    count = len(TMP_SPRITE_CHARACTERS)
+    if first.value_type == VALUE_NUMERIC:
+        value = tag.number()
+        if value is None:
+            return False
+        index = int(value)
+        if index > count - 1:
+            return False
+        sprite_index = index
+    color = (255, 255, 255, 255)
+    # m_tintSprite is reset here and set by the attributes; a tag rejected further on keeps it.
+    state.sprite_tint = False
+    for position, attr in enumerate(tag.attributes):
+        if position > 0 and not attr.name:
+            break
+        name = attr.name
+        if name in {"name", "NAME"}:
+            # valueHashCode exists for string values only; a numeric value hashes to 0.
+            value_hash = tmp_simple_hash(tag.value(position)) if attr.value_type == VALUE_STRING else 0
+            found = TMP_SPRITE_BY_NAME_HASH.get(value_hash, -1)
+            if found == -1:
+                return False
+            sprite_index = found
+        elif name in {"index", "INDEX"}:
+            # TMP reads m_xmlAttribute[1] here whatever the attribute's own position.
+            value = tag.number(1)
+            if value is None:
+                return False
+            index = int(value)
+            if index > count - 1:
+                return False
+            sprite_index = index
+        elif name in {"tint", "TINT"}:
+            value = tag.number(position)
+            state.sprite_tint = (-32768.0 if value is None else value) != 0
+        elif name in {"color", "COLOR"}:
+            color = tmp_hex_range_to_color(tag.chars, attr.value_start, attr.value_length)
+        elif name in {"anim", "ANIM"}:
+            params = tmp_attribute_parameters(tag.chars, attr.value_start, attr.value_length)
+            if len(params) != 3:
+                return False
+            # A still image shows the animation's first frame.
+            sprite_index = int(params[0])
+        elif name not in {"sprite", "SPRITE"}:
+            return False
+    if sprite_index == -1:
+        return False
+    if not 0 <= sprite_index < count:
+        # TMP indexes the sprite table with it and throws; nothing sensible is drawn.
+        return False
+    _append_sprite(state, TMPSpriteRef(sprite_index, color, state.sprite_tint))
+    return True
+
+
+def _emit_tmp_char(state: _TMPParseState, char: str) -> None:
+    sprite_index = TMP_SPRITE_BY_UNICODE.get(ord(char)) if len(char) == 1 else None
+    if sprite_index is not None:
+        # No custom-profile font (or fallback) maps these; TMP_Text.GetTextElement falls through to
+        # the default sprite asset. GenerateTextMesh resets m_spriteColor to white for them.
+        _append_sprite(state, TMPSpriteRef(sprite_index, (255, 255, 255, 255), state.sprite_tint))
+        return
+    single = len(char) == 1 and ord(char) <= 0xFFFF
+    if state.upper_case:
+        if single and char.islower() and len(char.upper()) == 1:
+            char = char.upper()
+    elif state.lower_case:
+        if single and char.isupper() and len(char.lower()) == 1:
+            char = char.lower()
+    elif state.small_caps and single and char.islower() and len(char.upper()) == 1:
+        flush_tmp_text_buffer(state.runs, state.buf, state.style)
+        state.runs.append(TextRun(char.upper(), replace(state.style, size=state.style.size * TMP_SMALLCAPS_SCALE)))
+        return
+    state.buf.append(char)
 
 
 def parse_tmp_text(value: str, base_style: TextStyle) -> list[TextToken]:
-    value = value.replace("\r\n", "\n").replace("\r", "\n")
-    runs: list[TextToken] = []
-    stacks: dict[str, list[TextStyle]] = {}
-    style = base_style
-    buf: list[str] = []
+    """Tokenise custom-profile text the way TMP 3.0.6 does for a rich-text TextString source."""
+    # A CR stays a character (TMP moves the pen back to the indent there); CRLF is not folded.
+    text = preprocess_tmp_text(value)
+    state = _TMPParseState(base_style=base_style, style=base_style, runs=[], buf=[], stacks={})
+    state.underline_colors = _TMPColorStack(_rgba_hex(_html_rgba(base_style)))
+    state.strike_colors = _TMPColorStack(_rgba_hex(_html_rgba(base_style)))
+    state.justify_stack = _TMPColorStack(None, capacity=16)
     i = 0
-    while i < len(value):
-        if value[i] != "<":
-            buf.append(value[i])
-            i += 1
-            continue
-        end = value.find(">", i + 1)
-        if end == -1:
-            buf.append(value[i])
-            i += 1
-            continue
-        tag = value[i + 1 : end].strip()
-        next_style = consume_tmp_text_tag(tag, style, base_style, stacks, runs, buf)
-        if next_style is INVALID_TMP_TAG:
-            buf.append(value[i])
-            i += 1
-            continue
-        style = next_style
-        i = end + 1
-    flush_tmp_text_buffer(runs, buf, style)
-    return [run for run in runs if isinstance(run, (TextBreak, TextStyleMarker)) or run.text]
+    while i < len(text):
+        char = text[i]
+        if char == "<":
+            tag = tokenize_tmp_tag(text, i + 1)
+            if tag is not None and apply_tmp_markup(tag, state):
+                i = tag.end + 1
+                continue
+        if char in TMP_LINE_BREAK_CHARS:
+            # LF, VT, U+2028 and U+2029 end a line in TMP; a lone CR does not.
+            flush_tmp_text_buffer(state.runs, state.buf, state.style)
+            state.runs.append(TextBreak(char))
+        else:
+            _emit_tmp_char(state, char)
+        i += 1
+    flush_tmp_text_buffer(state.runs, state.buf, state.style)
+    # TMP draws characters of a zero font size with no extent and no advance; a negative size
+    # (relative <size=-N> past zero) is dropped the same way. <space> still advances in pixels.
+    return [
+        run
+        for run in state.runs
+        if isinstance(run, TextBreak)
+        or (isinstance(run, TextStyleMarker) and run.style.size > 0)
+        or (isinstance(run, TextRun) and run.text and (run.style.size > 0 or run.text in TMP_PEN_SENTINELS))
+    ]
 
 
 def split_runs_by_line(runs: list[TextToken]) -> list[list[TextRun]]:

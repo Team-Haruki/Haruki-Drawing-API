@@ -299,7 +299,7 @@ def test_omikuji_category_is_native_without_pillow_pixels(tmp_path: Path, monkey
 
     assert report.complete
     assert report.native_elements == 1
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     assert pillow_touches.counts == {}
     scene = json.loads(ir_json)
     nodes = list(_walk_nodes(scene["root"]))

@@ -289,6 +289,9 @@ def _plain_style(style: TextStyle, base: TextStyle) -> bool:
         and style.line_indent_percent is None
         and style.pos is None
         and style.pos_percent is None
+        and style.line_height_percent is None
+        and abs(style.space_advance) <= _EPS
+        and getattr(style, "sprite", None) is None
     )
 
 
@@ -367,7 +370,9 @@ def _object_transform(
         or object_scale_y is None
         or post_scale_x is None
         or post_scale_y is None
-        or min(object_scale_x, object_scale_y, post_scale_x, post_scale_y) <= 0.0
+        # A negative object scale mirrors the text; the matrix below carries the sign.
+        or 0.0 in (object_scale_x, object_scale_y)
+        or min(post_scale_x, post_scale_y) <= 0.0
     ):
         return None
 

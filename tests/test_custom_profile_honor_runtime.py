@@ -263,7 +263,10 @@ def test_profile_lookup_and_generated_honor_data_cover_list_dict_and_fallback_ro
         "userHonors": ["bad", [3, 4], {"honorId": 5, "honorLevel": 6}],
         "userProfileHonors": [{"honorId": 7, "honorLevel": 8}],
         "userBondsHonors": [[9, 10], {"bondsHonorId": 11, "bondsHonorLevel": 12}],
-        "userHonorMissions": [{"honorId": 5, "missionProgress": 13}],
+        "userHonorMissions": [
+            {"honorMissionType": "easy_clear", "progress": 1},
+            {"honorMissionType": "master_full_combo", "progress": 13},
+        ],
     }
     renderer = _renderer(tmp_path, profile)
     assert renderer.user_card_for(2)["level"] == 30
@@ -275,7 +278,10 @@ def test_profile_lookup_and_generated_honor_data_cover_list_dict_and_fallback_ro
     assert renderer.user_bonds_honor_level_for(9) == 10
     assert renderer.user_bonds_honor_level_for(11) == 12
     assert renderer.user_bonds_honor_level_for(99) == 0
+    # HonorUtility.TryFindUserHonorMissionProgress matches the honor's honorMissionType.
+    renderer.honors = {5: {"id": 5, "honorMissionType": "master_full_combo"}, 6: {"id": 6}}
     assert renderer.user_honor_mission_progress_for(5) == 13
+    assert renderer.user_honor_mission_progress_for(6) == 0
     assert renderer.user_honor_mission_progress_for(99) == 0
 
     assert renderer._list_profile_level([], 1) is None
@@ -288,7 +294,7 @@ def test_profile_lookup_and_generated_honor_data_cover_list_dict_and_fallback_ro
     assert renderer._bonds_honor_row_level({"honorId": 1, "level": 2}, 1) == 2
     assert renderer._honor_mission_row_progress("bad", 1) is None
 
-    renderer.honors = {5: {"id": 5, "groupId": 2, "name": "honor"}}
+    renderer.honors = {5: {"id": 5, "groupId": 2, "name": "honor", "honorMissionType": "master_full_combo"}}
     renderer.honor_groups = {2: {"id": 2, "name": "group"}}
     monkeypatch.setattr(renderer, "honor_candidate_paths", lambda *_args: [tmp_path / "candidate.png"])
     generated = renderer.generate_honor_data({"id": 5, "fullSize": True})

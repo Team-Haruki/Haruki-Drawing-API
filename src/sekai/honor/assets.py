@@ -58,7 +58,7 @@ HONOR_ASSET_MANIFEST: Mapping[str, str] = MappingProxyType(
     }
 )
 
-_SCROLL_LEVEL_GROUP_TYPES = frozenset({"fc_ap", "event", "wl_event"})
+_SCROLL_LEVEL_GROUP_TYPES = frozenset({"fc_ap"})  # widget.honor_group_uses_scroll_level
 _STAR_LEVEL_GROUP_TYPES = frozenset({"character", "achievement"})
 
 
@@ -148,8 +148,8 @@ def _normal_honor_asset_specs(
         _optional("rank_img", on_supplied_missing="ignore"),
         _optional("frame_img"),
     ]
-    # HonorBadgeBox returns from _add_frame before consulting the birthday level icon.
-    if branch == "birthday" and request.frame_img_path:
+    # UIPartsHonorImage draws uniqueLevels after (and independently of) the frame.
+    if branch == "birthday":
         specs.append(_optional("frame_degree_level_img"))
     group_type = str(request.group_type or "").strip().lower()
     if group_type in _SCROLL_LEVEL_GROUP_TYPES:

@@ -23,7 +23,7 @@ from src.sekai.education import drawer as education_drawer
 from src.sekai.gacha import drawer as gacha_drawer
 from src.sekai.gacha.model import GachaBehavior
 from src.sekai.honor.model import HonorRequest
-from src.sekai.honor.widget import HonorBadgeBox
+from src.sekai.honor.widget import HonorBadgeBox, event_rank_position
 from src.sekai.inventory import drawer as inventory_drawer
 from src.sekai.inventory.model import InventoryItem, InventorySection
 from src.sekai.mysekai.model import MysekaiMsrMapHarvestPoint
@@ -286,13 +286,15 @@ def test_world_link_rank_style_reads_the_first_candidate() -> None:
     )
     box = HonorBadgeBox.__new__(HonorBadgeBox)
     box.rqd = request
-    box.images = {"rank_img": object()}
+    rank_img = SimpleNamespace(size=(150, 80))
+    box.images = {"rank_img": rank_img}
     pasted = []
-    box._paste_overlay = lambda _p, _img, pos: pasted.append(pos)
+    box._paste_overlay = lambda _p, img, pos: pasted.append((img, pos))
 
-    box._draw_rank(None, object(), "wl_event")
+    box._draw_rank(None, "wl_event")
 
-    assert pasted == [(0, 0)]
+    # Placed at its native size by HonorUtility.UpdateRankView rules (see event_rank_position).
+    assert pasted == [(rank_img, event_rank_position((150, 80), request.is_main_honor))]
 
 
 def test_chart_asset_path_takes_the_first_local_candidate(monkeypatch, tmp_path: Path) -> None:
