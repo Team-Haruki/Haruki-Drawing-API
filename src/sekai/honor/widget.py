@@ -337,10 +337,10 @@ class HonorBadgeBox(Widget):
         self._paste_overlay(p, rank_img, event_rank_position(_size_of(rank_img), self.rqd.is_main_honor))
 
     def _draw_normal_level(self, p: Painter, group_type: str | None) -> None:
-        if honor_group_uses_scroll_level(group_type):
-            self._add_live_master(p)
-        elif group_type in ("character", "achievement"):
+        if group_type in ("character", "achievement"):
             self._add_lv_star(p, int(self.rqd.honor_level or 0))
+        elif honor_group_uses_scroll_level(group_type):
+            self._add_live_master(p)
 
     def _draw_word(self, p: Painter) -> None:
         """Honor word (honor_word/...): main slot of a ``character`` group only, native size, centred."""

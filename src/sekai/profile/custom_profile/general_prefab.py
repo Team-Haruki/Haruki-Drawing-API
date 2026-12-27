@@ -631,7 +631,7 @@ def _tmp_text_ops(
         lines: list[list[_TMPGlyph]] = []
         for raw_line in _tmp_glyph_lines(text, size, fill):
             # Tag sizes are absolute; only the component size follows auto-size.
-            scaled = [glyph if scale == 1.0 else _scaled_glyph(glyph, scale, size) for glyph in raw_line]
+            scaled = [glyph if math.isclose(scale, 1.0) else _scaled_glyph(glyph, scale, size) for glyph in raw_line]
             if wrap:
                 lines.extend(
                     _tmp_wrap_glyphs(scaled, lambda glyphs: _tmp_glyph_width(metrics, glyphs, font, spacing), width)

@@ -978,13 +978,10 @@ def _png_header_size(path: Path) -> tuple[int, int] | None:
 
     try:
         with path.open("rb") as handle:
-            header = handle.read(24)
+            size = _png_bytes_size(handle.read(24))
     except OSError:
         return None
-    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
-        return None
-    width, height = int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")
-    return (width, height) if width > 0 and height > 0 else None
+    return size if size is not None and size[0] > 0 and size[1] > 0 else None
 
 
 def _existing_native_asset(path: Any) -> tuple[str, str | None]:
@@ -1098,7 +1095,7 @@ def _emit_native_card_member(renderer: PNGRenderer, content: Any, scene: _SceneA
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x") or 1.0)
     sy = float(scale.get("y") or sx or 1.0)
-    if not all(math.isfinite(value) and value != 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return False
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     with scene.builder.unity_subscene(
@@ -1389,7 +1386,7 @@ def _emit_native_honor_deck(renderer: PNGRenderer, content: Any, scene: _SceneAs
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x") or 1.0)
     sy = float(scale.get("y") or sx or 1.0)
-    if not all(math.isfinite(value) and value != 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return None
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     size = plan.natural_size
@@ -1469,7 +1466,7 @@ def _emit_native_asset_image(renderer: PNGRenderer, content: Any, scene: _SceneA
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x", 1.0))
     sy = float(scale.get("y", sx))
-    if not all(math.isfinite(value) and value != 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return False
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     if content.kind == "collection" and _is_can_badge(renderer, content):
@@ -1563,7 +1560,7 @@ def _emit_native_shape(renderer: PNGRenderer, content: Any, scene: _SceneAssembl
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x", 1.0))
     sy = float(scale.get("y", sx))
-    if not all(math.isfinite(value) and value != 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return False
     outline_size = max(0.0, min(1.0, float(content.item.get("outlineSize", 0.0) or 0.0)))
     outer_fill_ratio = max(
@@ -2161,7 +2158,7 @@ def _native_content_transform(renderer: PNGRenderer, content: Any) -> tuple[floa
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x") or 1.0)
     sy = float(scale.get("y") or sx or 1.0)
-    if not all(math.isfinite(value) and value != 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return None
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     return sx, sy, angle
@@ -2222,7 +2219,7 @@ def _emit_native_honor_badge(
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x", 1.0))
     sy = float(scale.get("y", sx))
-    if not all(math.isfinite(value) and value != 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return False
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     with scene.builder.unity_subscene(

@@ -8814,8 +8814,7 @@ class PNGRenderer:
             return vertex_padding, vertex_padding, 0.0
         gradient_scale = asset.gradient_scale
         ratio_a = self.tmp_shader_ratios(asset, outline_dilate)[0]
-        style_weight = asset.bold_style if style.bold else 0.0
-        style_padding = style_weight / 4.0 * gradient_scale * ratio_a
+        style_padding = asset.bold_style / 4.0 * gradient_scale * ratio_a
         padding = vertex_padding / element_scale
         if style_padding + padding > gradient_scale:
             padding = gradient_scale - style_padding
