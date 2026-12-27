@@ -71,7 +71,8 @@ async def music_list(request: MusicListRequest):
     """
     Generate a music list image with user play results.
 
-    Shows songs with user's play status and results.
+    Shows play results and ownership when supplied. An optional line below
+    the profile summarizes the songs held and the remaining music card cost.
     """
     try:
         payload = await try_render_music_list_payload(request)

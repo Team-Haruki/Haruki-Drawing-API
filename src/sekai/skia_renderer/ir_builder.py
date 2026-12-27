@@ -168,7 +168,8 @@ def image_tint(color: Color, mode: str = "multiply", strength: float = 1.0) -> N
     """A color tint for an Image node. ``multiply`` = component-wise multiply;
     ``mix`` = alpha-weighted lerp toward ``color`` by ``strength`` (0..1);
     ``recolor`` = keep the source alpha as a stencil and replace RGB with ``color``
-    (``color``'s own alpha scales the result alpha; 255 keeps the source mask)."""
+    (``color``'s own alpha scales the result alpha; 255 keeps the source mask).
+    ``grayscale`` = BT.601 luminance with the original alpha, ignoring ``color``."""
     return {"color": _color(color), "mode": mode, "strength": float(strength)}
 
 
