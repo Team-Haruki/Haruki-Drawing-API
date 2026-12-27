@@ -758,6 +758,7 @@ fn preflight_isolated_subscene_peak(node: &Node, max_node_pixels: usize) -> Resu
                 rotation: subscene.rotation,
                 sampling: subscene.sampling,
                 alpha: subscene.alpha,
+                tint: None,
             };
             validate_unity_image(&placement)?;
             let dimensions = unity_image_dimensions(&placement, width, height, max_node_pixels)?;
@@ -2451,12 +2452,21 @@ fn validate_pillow_lanczos_usage(node: &Node, in_transform: bool) -> Result<(), 
                     image.fit
                 ));
             }
-            if image.source_rect.is_some() {
-                return Err(
-                    "pillow_lanczos Image does not support source_rect; resize the full raster \
-                     before cropping"
-                        .to_string(),
-                );
+            if let Some(rect) = image.source_rect {
+                // Pillow `crop(box).resize(...)`: only an integral, non-empty window is exact.
+                if rect
+                    .iter()
+                    .any(|value| !value.is_finite() || value.fract() != 0.0)
+                    || rect[0] < 0.0
+                    || rect[1] < 0.0
+                    || rect[2] <= rect[0]
+                    || rect[3] <= rect[1]
+                {
+                    return Err(
+                        "pillow_lanczos Image source_rect must be an integral non-empty window"
+                            .to_string(),
+                    );
+                }
             }
             if image.tint.is_some()
                 || image.shadow.is_some()
@@ -2968,16 +2978,17 @@ fn sdf_shape_dimensions(
     if finite_values.iter().any(|value| !value.is_finite()) {
         return Err("SdfShape contains a non-finite scalar".to_string());
     }
-    if node.sdf_scale.iter().any(|value| *value <= 0.0)
+    // A negative sdf_scale mirrors the shape about its centre (see `unity_mirror`).
+    if node.sdf_scale.iter().any(|value| *value == 0.0)
         || node.post_scale.iter().any(|value| *value <= 0.0)
     {
-        return Err("SdfShape scales must be positive".to_string());
+        return Err("SdfShape scales must be nonzero (sdf) and positive (post)".to_string());
     }
     if node
         .sdf_scale
         .iter()
         .chain(node.post_scale.iter())
-        .any(|value| *value > 64.0)
+        .any(|value| value.abs() > 64.0)
     {
         return Err("SdfShape scale exceeds the native safety limit".to_string());
     }
@@ -2988,8 +2999,8 @@ fn sdf_shape_dimensions(
         }
         Ok(value.round_ties_even().max(1.0) as i32)
     };
-    let width = scaled_dimension(source_width, node.sdf_scale[0])?;
-    let height = scaled_dimension(source_height, node.sdf_scale[1])?;
+    let width = scaled_dimension(source_width, node.sdf_scale[0].abs())?;
+    let height = scaled_dimension(source_height, node.sdf_scale[1].abs())?;
     let pixels = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| "SdfShape pixel count overflow".to_string())?;
@@ -3754,20 +3765,73 @@ fn validate_unity_image(node: &UnityImageNode) -> Result<(), String> {
     if values.iter().any(|value| !value.is_finite()) {
         return Err("UnityImage contains a non-finite scalar".to_string());
     }
-    if node.object_scale.iter().any(|value| *value <= 0.0)
+    // A negative object scale mirrors the element (see `unity_mirror`); zero has no image.
+    if node.object_scale.iter().any(|value| *value == 0.0)
         || node.post_scale.iter().any(|value| *value <= 0.0)
     {
-        return Err("UnityImage scales must be positive".to_string());
+        return Err("UnityImage scales must be nonzero (object) and positive (post)".to_string());
     }
     if node
         .object_scale
         .iter()
         .chain(node.post_scale.iter())
-        .any(|value| *value > 64.0)
+        .any(|value| value.abs() > 64.0)
     {
         return Err("UnityImage scale exceeds the native safety limit".to_string());
     }
     Ok(())
+}
+
+/// Unity draws a RectTransform whose localScale is negative on an axis mirrored about its
+/// pivot. The raster is sized by the magnitude of the scale; the sign is a flip about the
+/// raster centre (the pivot of a UnityImage/UnitySubscene/SdfShape), applied before the
+/// rotation. Returns the flip of each axis, 1.0 or -1.0.
+fn unity_mirror(scale: Vec2) -> (f32, f32) {
+    (
+        if scale[0] < 0.0 { -1.0 } else { 1.0 },
+        if scale[1] < 0.0 { -1.0 } else { 1.0 },
+    )
+}
+
+/// Draws `image` into the integer box at `(left, top)` with its axes flipped as `mirror`
+/// says. A flip inside the image's own box moves whole pixels, so nothing is resampled.
+fn draw_image_mirrored_in_box(
+    canvas: &Canvas,
+    image: &Image,
+    (left, top): (f32, f32),
+    (mirror_x, mirror_y): (f32, f32),
+    paint: &Paint,
+) {
+    if mirror_x > 0.0 && mirror_y > 0.0 {
+        canvas.draw_image_with_sampling_options(
+            image,
+            (left, top),
+            SamplingOptions::default(),
+            Some(paint),
+        );
+        return;
+    }
+    let save_count = canvas.save();
+    canvas.translate((
+        left + if mirror_x < 0.0 {
+            image.width() as f32
+        } else {
+            0.0
+        },
+        top + if mirror_y < 0.0 {
+            image.height() as f32
+        } else {
+            0.0
+        },
+    ));
+    canvas.scale((mirror_x, mirror_y));
+    canvas.draw_image_with_sampling_options(
+        image,
+        (0.0, 0.0),
+        SamplingOptions::default(),
+        Some(paint),
+    );
+    canvas.restore_to_count(save_count);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3793,8 +3857,16 @@ fn unity_image_dimensions(
         Ok(value as i32)
     };
     let first = (
-        scaled_dimension(source_width, node.object_scale[0], "object-scale width")?,
-        scaled_dimension(source_height, node.object_scale[1], "object-scale height")?,
+        scaled_dimension(
+            source_width,
+            node.object_scale[0].abs(),
+            "object-scale width",
+        )?,
+        scaled_dimension(
+            source_height,
+            node.object_scale[1].abs(),
+            "object-scale height",
+        )?,
     );
     let final_size = (
         scaled_dimension(first.0, node.post_scale[0], "post-scale width")?,
@@ -4114,6 +4186,7 @@ fn sdf_shape_visible_bounds(
     let cos_t = theta.cos();
     let sin_t = theta.sin();
     let pivot = (width as f32 * 0.5, height as f32 * 0.5);
+    let (mirror_x, mirror_y) = unity_mirror(node.sdf_scale);
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
@@ -4126,8 +4199,9 @@ fn sdf_shape_visible_bounds(
     ] {
         let dx = canvas_x - anchor.0;
         let dy = canvas_y - anchor.1;
-        let local_x = pivot.0 + (cos_t * dx + sin_t * dy) / node.post_scale[0];
-        let local_y = pivot.1 + (-sin_t * dx + cos_t * dy) / node.post_scale[1];
+        // The inverse of the placement in draw_sdf_shape; a flip is its own inverse.
+        let local_x = pivot.0 + mirror_x * (cos_t * dx + sin_t * dy) / node.post_scale[0];
+        let local_y = pivot.1 + mirror_y * (-sin_t * dx + cos_t * dy) / node.post_scale[1];
         min_x = min_x.min(local_x);
         min_y = min_y.min(local_y);
         max_x = max_x.max(local_x);
@@ -4210,8 +4284,10 @@ fn draw_sdf_shape(
     let angle = node.rotation % 360.0;
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
+    let (mirror_x, mirror_y) = unity_mirror(node.sdf_scale);
+    let mirrored = mirror_x < 0.0 || mirror_y < 0.0;
 
-    if angle.abs() < 1.0e-9 {
+    if angle.abs() < 1.0e-9 && !mirrored {
         let final_width = (width as f32 * node.post_scale[0])
             .round_ties_even()
             .max(1.0);
@@ -4243,8 +4319,10 @@ fn draw_sdf_shape(
     let cos_t = theta.cos();
     let sin_t = theta.sin();
     let pivot = (width as f32 * 0.5, height as f32 * 0.5);
-    let sx = node.post_scale[0];
-    let sy = node.post_scale[1];
+    // A mirrored shape takes this path at any angle: the flip about the pivot comes before
+    // the rotation, as in draw_unity_raster.
+    let sx = node.post_scale[0] * mirror_x;
+    let sy = node.post_scale[1] * mirror_y;
     let matrix = Matrix::new_all(
         cos_t * sx,
         -sin_t * sy,
@@ -4489,6 +4567,9 @@ fn draw_unity_raster(
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
     paint.set_alpha_f(node.alpha.clamp(0.0, 1.0));
+    if let Some(tint) = &node.tint {
+        paint.set_color_filter(tint_filter(tint));
+    }
     let sampling = skia_image_sampling(node.sampling)
         .ok_or_else(|| "UnityImage does not support pillow_lanczos sampling".to_string())?;
     let mut resized = image.clone();
@@ -4515,31 +4596,29 @@ fn draw_unity_raster(
             sampling,
         )?;
     }
-    let pivot_x = source_width as f32 * 0.5 * node.object_scale[0] * node.post_scale[0];
-    let pivot_y = source_height as f32 * 0.5 * node.object_scale[1] * node.post_scale[1];
+    let pivot_x = source_width as f32 * 0.5 * node.object_scale[0].abs() * node.post_scale[0];
+    let pivot_y = source_height as f32 * 0.5 * node.object_scale[1].abs() * node.post_scale[1];
+    let (mirror_x, mirror_y) = unity_mirror(node.object_scale);
 
     if angle.abs() < 1.0e-9 {
         let left = (anchor.0 - pivot_x).round_ties_even();
         let top = (anchor.1 - pivot_y).round_ties_even();
-        canvas.draw_image_with_sampling_options(
-            &resized,
-            (left, top),
-            SamplingOptions::default(),
-            Some(&paint),
-        );
+        draw_image_mirrored_in_box(canvas, &resized, (left, top), (mirror_x, mirror_y), &paint);
         return Ok(());
     }
 
+    // anchor + R(angle) * F(mirror) * (p - pivot): the flip happens about the pivot, before
+    // the rotation, as Unity applies localScale before localRotation.
     let theta = angle.to_radians();
     let cos_t = theta.cos();
     let sin_t = theta.sin();
     let matrix = Matrix::new_all(
-        cos_t,
-        -sin_t,
-        anchor.0 - cos_t * pivot_x + sin_t * pivot_y,
-        sin_t,
-        cos_t,
-        anchor.1 - sin_t * pivot_x - cos_t * pivot_y,
+        cos_t * mirror_x,
+        -sin_t * mirror_y,
+        anchor.0 - cos_t * mirror_x * pivot_x + sin_t * mirror_y * pivot_y,
+        sin_t * mirror_x,
+        cos_t * mirror_y,
+        anchor.1 - sin_t * mirror_x * pivot_x - cos_t * mirror_y * pivot_y,
         0.0,
         0.0,
         1.0,
@@ -4621,6 +4700,7 @@ fn draw_pillow_lanczos_unity_subscene(
         rotation: node.rotation,
         sampling: node.sampling,
         alpha: node.alpha,
+        tint: None,
     };
     validate_unity_image(&placement)?;
     let dimensions = unity_image_dimensions(
@@ -4673,18 +4753,19 @@ fn draw_pillow_lanczos_unity_subscene(
     interp.pop_native_runtime_bytes(pixel_bytes);
 
     let anchor = (node.anchor[0] + off.0, node.anchor[1] + off.1);
-    let pivot_x = source_size.0 as f32 * 0.5 * node.object_scale[0] * node.post_scale[0];
-    let pivot_y = source_size.1 as f32 * 0.5 * node.object_scale[1] * node.post_scale[1];
+    let pivot_x = source_size.0 as f32 * 0.5 * node.object_scale[0].abs() * node.post_scale[0];
+    let pivot_y = source_size.1 as f32 * 0.5 * node.object_scale[1].abs() * node.post_scale[1];
     let left = (anchor.0 - pivot_x).round_ties_even();
     let top = (anchor.1 - pivot_y).round_ties_even();
     let mut paint = Paint::default();
     paint.set_anti_alias(false);
     paint.set_alpha_f(node.alpha.clamp(0.0, 1.0));
-    canvas.draw_image_with_sampling_options(
+    draw_image_mirrored_in_box(
+        canvas,
         &image,
         (left, top),
-        SamplingOptions::default(),
-        Some(&paint),
+        unity_mirror(node.object_scale),
+        &paint,
     );
     drop(image);
     interp.pop_native_runtime_bytes(pixel_bytes);
@@ -4726,6 +4807,7 @@ fn draw_unity_subscene(
         rotation: node.rotation,
         sampling: node.sampling,
         alpha: node.alpha,
+        tint: None,
     };
     validate_unity_image(&placement)?;
     unity_image_dimensions(&placement, width, height, interp.max_node_pixels)?;
@@ -5555,15 +5637,42 @@ fn rasterize_pillow_lanczos_image(
     let destination_size = integral_target(placement.dst).ok_or_else(|| {
         "pillow_lanczos Image requires integral destination edges and dimensions".to_string()
     })?;
-    let source_size = (source.width, source.height);
+    // Optional integral source window, cut before the resize like Pillow `crop(box)`.
+    let cropped_source = match node.source_rect {
+        Some([x0, y0, x1, y1]) => {
+            let (left, top, right, bottom) = (x0 as i32, y0 as i32, x1 as i32, y1 as i32);
+            if right > source.width || bottom > source.height {
+                return Err(format!(
+                    "pillow_lanczos Image source_rect exceeds the {}x{} source",
+                    source.width, source.height
+                ));
+            }
+            let size = (right - left, bottom - top);
+            Some((
+                crop_rgba8(
+                    &source.pixels,
+                    (source.width, source.height),
+                    left,
+                    top,
+                    size,
+                )?,
+                size,
+            ))
+        }
+        None => None,
+    };
+    let (source_pixels, source_size): (&[u8], (i32, i32)) = match &cropped_source {
+        Some((pixels, size)) => (pixels.as_slice(), *size),
+        None => (source.pixels.as_slice(), (source.width, source.height)),
+    };
 
     let resized_size = match node.fit {
         Fit::Stretch => destination_size,
         Fit::Cover => {
-            let scale = (destination_size.0 as f64 / source.width as f64)
-                .max(destination_size.1 as f64 / source.height as f64);
-            let width = (source.width as f64 * scale).round_ties_even().max(1.0);
-            let height = (source.height as f64 * scale).round_ties_even().max(1.0);
+            let scale = (destination_size.0 as f64 / source_size.0 as f64)
+                .max(destination_size.1 as f64 / source_size.1 as f64);
+            let width = (source_size.0 as f64 * scale).round_ties_even().max(1.0);
+            let height = (source_size.1 as f64 * scale).round_ties_even().max(1.0);
             if !width.is_finite()
                 || !height.is_finite()
                 || width > i32::MAX as f64
@@ -5583,7 +5692,7 @@ fn rasterize_pillow_lanczos_image(
 
     let available = interp.available_native_scene_bytes("pillow_lanczos Image resize")?;
     let resized = pillow_resize_buffer_filtered(
-        &source.pixels,
+        source_pixels,
         source_size,
         resized_size,
         interp.max_node_pixels,
@@ -6089,6 +6198,10 @@ fn draw_image_placed(
             None,
             None,
         ));
+    }
+    if node.blend == ImageBlend::Plus {
+        // Additive light terms (custom-profile can badge specular): dst + src, clamped by Skia.
+        paint.set_blend_mode(BlendMode::Plus);
     }
     if node.blend == ImageBlend::Src {
         // Replace the destination rather than compositing over it, so `Painter.paste_src` means
@@ -7206,6 +7319,51 @@ mod tests {
 
         assert_eq!((width, height), (11, 7));
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn pillow_lanczos_image_crops_integral_source_rect_before_resizing() {
+        let fixture = fixture_path("sdf_quad_face_only_field.png");
+        let fixture_dir = fixture
+            .parent()
+            .expect("fixture parent")
+            .to_string_lossy()
+            .into_owned();
+        let root = r#"{
+            "type": "Image",
+            "path": "sdf_quad_face_only_field.png",
+            "pos": [0, 0],
+            "size": [11, 13],
+            "fit": "cover",
+            "sampling": "pillow_lanczos",
+            "source_rect": [8, 2, 40, 50]
+        }"#;
+        let json = bare_scene_json((11, 13), root).replace("/tmp/does-not-matter", &fixture_dir);
+        let scene: Scene = serde_json::from_str(&json).expect("parses");
+        let rendered = render_scene_inner(&scene, HashMap::new()).expect("renders");
+        let (actual, width, height) = decode_pixels(&rendered);
+
+        let (source, source_width, source_height) = decode_file_pixels(&fixture);
+        let window = crop_rgba8(&source, (source_width, source_height), 8, 2, (32, 48))
+            .expect("source window");
+        // 32x48 covering 11x13: scale max(11/32, 13/48) = 0.34375 -> 11x16.5 -> 11x16 (ties even).
+        let resized = resize_rgba8_pillow_lanczos(
+            &window,
+            32,
+            48,
+            11,
+            16,
+            PillowResizeLimits::new(11 * 16 * 4, 128 * 1024, 4096),
+        )
+        .expect("reference resize");
+        let expected = crop_rgba8(&resized, (11, 16), 0, 2, (11, 13)).expect("cover crop");
+
+        assert_eq!((width, height), (11, 13));
+        assert_eq!(actual, expected);
+
+        let fractional = json.replace("[8, 2, 40, 50]", "[8.5, 2, 40, 50]");
+        let scene: Scene = serde_json::from_str(&fractional).expect("parses");
+        assert!(render_scene_inner(&scene, HashMap::new()).is_err());
     }
 
     #[test]
@@ -8440,6 +8598,76 @@ mod tests {
         );
     }
 
+    fn render_fixture_sdf_shape(sdf_scale: [f32; 2], anchor: [f32; 2]) -> Vec<u8> {
+        let fixture_dir = fixture_path("sdf_quad_face_only_field.png")
+            .parent()
+            .expect("fixture parent")
+            .to_string_lossy()
+            .into_owned();
+        let root = format!(
+            r#"{{
+            "type": "SdfShape",
+            "path": "sdf_quad_face_only_field.png",
+            "anchor": [{}, {}],
+            "sdf_scale": [{}, {}],
+            "post_scale": [1, 1],
+            "rotation": 0,
+            "field_channel": "red",
+            "fill_color": [20, 120, 240],
+            "fill_alpha": 1,
+            "outline_color": [255, 255, 255],
+            "outline_alpha": 0,
+            "outer_fill_ratio": 0,
+            "face_dilate": 0,
+            "softness": 0
+        }}"#,
+            anchor[0], anchor[1], sdf_scale[0], sdf_scale[1]
+        );
+        let json = bare_scene_json((64, 48), &root).replace("/tmp/does-not-matter", &fixture_dir);
+        let scene: Scene = serde_json::from_str(&json).expect("parses");
+        decode_pixels(&render_scene_inner(&scene, HashMap::new()).expect("renders")).0
+    }
+
+    #[test]
+    fn sdf_shape_negative_scale_mirrors_about_its_centre() {
+        let plain = render_fixture_sdf_shape([1.0, 1.0], [32.0, 24.0]);
+        assert!(plain.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        for (scale, flip_x) in [([-1.0, 1.0], true), ([1.0, -1.0], false)] {
+            let mirrored = render_fixture_sdf_shape(scale, [32.0, 24.0]);
+            let mut max_diff = 0;
+            for y in 0..48 {
+                for x in 0..64 {
+                    let (sx, sy) = if flip_x { (63 - x, y) } else { (x, 47 - y) };
+                    for c in 0..4 {
+                        let a = mirrored[(y * 64 + x) * 4 + c];
+                        let b = plain[(sy * 64 + sx) * 4 + c];
+                        max_diff = max_diff.max(a.abs_diff(b));
+                    }
+                }
+            }
+            assert!(
+                max_diff <= 2,
+                "{scale:?}: mirror differs from the flipped shape by {max_diff}"
+            );
+        }
+    }
+
+    #[test]
+    fn sdf_shape_visible_bounds_follow_the_mirror() {
+        let mut node = test_sdf_shape_node();
+        // A 16-pixel patch centred on the canvas's left edge: only its right half is on the
+        // canvas, which an x-mirror draws from the left half of the patch.
+        node.anchor = [0.0, 8.0];
+        let plain =
+            sdf_shape_visible_bounds((16, 16), &node, (16, 16), (0.0, 0.0), 0).expect("visible");
+        node.sdf_scale = [-1.0, 1.0];
+        let mirrored =
+            sdf_shape_visible_bounds((16, 16), &node, (16, 16), (0.0, 0.0), 0).expect("visible");
+        assert_eq!((plain.0, plain.2), (8, 16));
+        assert_eq!((mirrored.0, mirrored.2), (0, 8));
+        assert_eq!((plain.1, plain.3), (mirrored.1, mirrored.3));
+    }
+
     #[test]
     fn sdf_shape_oversized_asset_node_renders_only_its_visible_patch() {
         let fixture_dir = fixture_path("sdf_quad_face_only_field.png")
@@ -8500,6 +8728,51 @@ mod tests {
     }
 
     #[test]
+    fn unity_image_tint_multiplies_the_source_colour() {
+        let fixture_dir = fixture_path("sdf_quad_face_only_field.png")
+            .parent()
+            .expect("fixture parent")
+            .to_string_lossy()
+            .into_owned();
+        let render = |tint: &str| {
+            let root = format!(
+                r#"{{
+                "type": "UnityImage",
+                "path": "sdf_quad_face_only_field.png",
+                "anchor": [32, 24],
+                "object_scale": [1, 1],
+                "post_scale": [1, 1],
+                "rotation": 0,
+                "alpha": 0.5{tint}
+            }}"#
+            );
+            let json =
+                bare_scene_json((64, 48), &root).replace("/tmp/does-not-matter", &fixture_dir);
+            let scene: Scene = serde_json::from_str(&json).expect("parses");
+            let rendered = render_scene_inner(&scene, HashMap::new()).expect("renders");
+            decode_pixels(&rendered).0
+        };
+        let plain = render("");
+        let tinted = render(r#", "tint": {"color": [255, 0, 128, 255], "mode": "multiply"}"#);
+        let mut checked = 0;
+        for (a, b) in plain.chunks_exact(4).zip(tinted.chunks_exact(4)) {
+            if a[3] < 32 {
+                continue;
+            }
+            checked += 1;
+            // Straight RGBA readback: R unchanged, G zeroed, B halved; alpha (incl. node alpha) unchanged.
+            assert!(a[0].abs_diff(b[0]) <= 2, "{a:?} vs {b:?}");
+            assert!(b[1] <= 2, "{a:?} vs {b:?}");
+            assert!(
+                (u16::from(a[2]) * 128 / 255).abs_diff(u16::from(b[2])) <= 2,
+                "{a:?} vs {b:?}"
+            );
+            assert!(a[3].abs_diff(b[3]) <= 1, "{a:?} vs {b:?}");
+        }
+        assert!(checked > 0, "the fixture must draw visible pixels");
+    }
+
+    #[test]
     fn unity_image_dimensions_preserve_sequential_rounding_and_budget() {
         let mut node = UnityImageNode {
             path: "image.png".to_string(),
@@ -8509,6 +8782,7 @@ mod tests {
             rotation: 0.0,
             sampling: ImageSampling::CatmullRom,
             alpha: 1.0,
+            tint: None,
         };
         let dimensions = unity_image_dimensions(&node, 3, 3, 8 * 1024 * 1024).expect("dimensions");
         assert_eq!(dimensions.first, (2, 2));
@@ -8592,6 +8866,112 @@ mod tests {
             pixel(3, 3),
             &[255, 0, 0, 255],
             "transparent Src inside the subscene must reveal, not erase, the parent"
+        );
+    }
+
+    /// A 4x2 subscene whose left column pair is red and right pair blue, placed at (4, 4) on an
+    /// 8x8 canvas, so its box is x 2..6, y 3..5.
+    fn render_two_colour_subscene(
+        object_scale: [f32; 2],
+        rotation: f32,
+        sampling: &str,
+    ) -> Vec<u8> {
+        let root = format!(
+            r#"{{
+            "type": "UnitySubscene", "size": [4, 2], "anchor": [4, 4],
+            "object_scale": [{}, {}], "post_scale": [1, 1], "rotation": {rotation},
+            "sampling": "{sampling}", "children": [
+                {{ "type": "Image", "path": "mem:halves", "pos": [0, 0], "size": [4, 2],
+                  "fit": "stretch", "sampling": "nearest" }}
+            ] }}"#,
+            object_scale[0], object_scale[1]
+        );
+        let scene: Scene = serde_json::from_str(&bare_scene_json((8, 8), &root)).expect("parses");
+        let red = [255_u8, 0, 0, 255];
+        let blue = [0_u8, 0, 255, 255];
+        let row = [red, red, blue, blue].concat();
+        let mut mem = HashMap::new();
+        mem.insert(
+            "halves".to_string(),
+            rgba_mem_image(4, 2, &[row.clone(), row].concat()),
+        );
+        let rendered = render_scene_inner(&scene, mem).expect("renders");
+        decode_pixels(&rendered).0
+    }
+
+    #[test]
+    fn unity_subscene_negative_object_scale_mirrors_about_its_centre() {
+        let pixel = |pixels: &[u8], x: usize, y: usize| pixels[(y * 8 + x) * 4..][..4].to_vec();
+        for sampling in ["catmull_rom", "pillow_lanczos"] {
+            let plain = render_two_colour_subscene([1.0, 1.0], 0.0, sampling);
+            assert_eq!(pixel(&plain, 2, 3), [255, 0, 0, 255], "{sampling}");
+            assert_eq!(pixel(&plain, 5, 3), [0, 0, 255, 255], "{sampling}");
+
+            let mirrored = render_two_colour_subscene([-1.0, 1.0], 0.0, sampling);
+            for x in 0..8 {
+                for y in 0..8 {
+                    assert_eq!(
+                        pixel(&mirrored, x, y),
+                        pixel(&plain, 7 - x, y),
+                        "{sampling}: x-mirror must flip the box about its centre ({x}, {y})"
+                    );
+                }
+            }
+            // A flip across the stripes changes nothing; the box stays where it was.
+            assert_eq!(
+                render_two_colour_subscene([1.0, -1.0], 0.0, sampling),
+                plain,
+                "{sampling}"
+            );
+        }
+    }
+
+    #[test]
+    fn unity_subscene_mirror_comes_before_the_rotation() {
+        // R(180) * F(x) == F(y): a 180-degree turn of an x-mirrored box is its y-mirror, which for
+        // vertical stripes is the unmirrored box.
+        let plain = render_two_colour_subscene([1.0, 1.0], 0.0, "catmull_rom");
+        let turned = render_two_colour_subscene([-1.0, 1.0], 180.0, "catmull_rom");
+        let max_diff = plain
+            .iter()
+            .zip(turned.iter())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(max_diff <= 2, "rotated mirror differs by {max_diff}");
+    }
+
+    #[test]
+    fn unity_image_rejects_zero_object_scale_but_accepts_negative() {
+        let mut node = UnityImageNode {
+            path: "image.png".to_string(),
+            anchor: [0.0, 0.0],
+            object_scale: [-0.5, 2.0],
+            post_scale: [1.0, 1.0],
+            rotation: 0.0,
+            sampling: ImageSampling::CatmullRom,
+            alpha: 1.0,
+            tint: None,
+        };
+        validate_unity_image(&node).expect("a negative object scale mirrors");
+        let dimensions = unity_image_dimensions(&node, 4, 4, 1024).expect("dimensions");
+        assert_eq!(
+            dimensions.first,
+            (2, 8),
+            "the raster is sized by the magnitude"
+        );
+        node.object_scale = [0.0, 1.0];
+        assert!(validate_unity_image(&node).is_err());
+        node.object_scale = [-65.0, 1.0];
+        assert!(
+            validate_unity_image(&node).is_err(),
+            "the safety limit applies to the magnitude"
+        );
+        node.object_scale = [1.0, 1.0];
+        node.post_scale = [-1.0, 1.0];
+        assert!(
+            validate_unity_image(&node).is_err(),
+            "post scales stay positive"
         );
     }
 

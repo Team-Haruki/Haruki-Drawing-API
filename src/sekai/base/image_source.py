@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Self
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +36,25 @@ class AssetImageRef:
     @property
     def _haruki_pristine_asset_path(self) -> str:
         return str(self.path)
+
+
+class EmbeddedImageBytes(bytes):
+    """Encoded image bytes shipped inside the package under a fixed, unique ``name``.
+
+    Unlike per-request memory images these are constants: the native lowering gives them the
+    stable key ``embedded.<name>``, a subtree that carries only embedded images still counts as
+    asset-backed, and splicing shares one copy between subtrees instead of namespacing it.
+    """
+
+    name: str
+
+    def __new__(cls, data: bytes, name: str) -> Self:
+        obj = super().__new__(cls, data)
+        obj.name = name
+        return obj
+
+    def __reduce__(self):
+        return (EmbeddedImageBytes, (bytes(self), self.name))
 
 
 @dataclass(frozen=True, slots=True)

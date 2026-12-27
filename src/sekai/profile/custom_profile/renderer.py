@@ -10,11 +10,12 @@ from contextlib import contextmanager
 import ctypes
 import ctypes.util
 import hashlib
+import io
 import json
 import math
 import sys
-import sys
 import threading
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -51,6 +52,8 @@ from src.sekai.profile.custom_profile.card_prefab import (
     CardPrefabResources,
     CardSpriteRef,
     build_card_rarity_ops,
+    image_header_size,
+    member_cutout_deck_source_rect,
     build_deck_card_display_list as build_deck_card_prefab_display_list,
     build_deck_card_level_ops,
     build_deck_card_overlay_ops,
@@ -69,6 +72,14 @@ from src.sekai.profile.custom_profile.general_prefab import (
     story_favorite_key as build_story_favorite_key,
     story_favorite_title as resolve_story_favorite_title,
 )
+from src.sekai.profile.custom_profile.badge_lighting import apply_badge_lighting
+from src.sekai.profile.custom_profile.card_view_mask import apply_card_view_mask, card_view_graphic
+from src.sekai.profile.custom_profile.localized_ui_sprites import (
+    LOCALIZED_UI_SPRITE_NAMES,
+    has_localized_ui_sprite,
+    localized_ui_sprite_png,
+)
+from src.sekai.profile.custom_profile.general_ui_sprites import general_ui_sprite_png
 from src.sekai.profile.custom_profile.honor_deck_prefab import build_honor_deck_plan
 from src.sekai.profile.custom_profile.limits import RasterSizeLimitError, ensure_raster_size
 from src.sekai.profile.custom_profile.resource_paths import (
@@ -84,6 +95,21 @@ from src.sekai.profile.custom_profile.tmp_sdf_text import (
     TMPSdfTextLayer,
     text_layer_crop,
 )
+from src.sekai.profile.custom_profile.tmp_sprites import tmp_sprite_uv_rect, tmp_sprite_vertex_color
+from src.sekai.profile.custom_profile.tmp_alignment import (
+    TMP_ALIGNMENTS,
+    AlignCharacter,
+    tmp_justification_offsets,
+    tmp_line_alignment_infos,
+    tmp_visible_branch,
+)
+from src.sekai.profile.custom_profile.tmp_alignment import resolve_margin as resolve_tmp_margins
+from src.sekai.profile.custom_profile.tmp_decorations import (
+    DecorationCharacter,
+    HighlightDecoration,
+    LineDecoration,
+    tmp_decorations,
+)
 from src.sekai.profile.custom_profile.svg import (
     CANVAS_H,
     CANVAS_W,
@@ -93,6 +119,10 @@ from src.sekai.profile.custom_profile.svg import (
     DEFAULT_PROFILE,
     GAME_VIEWPORT_H,
     SHAPE_OUTLINE_SCALE_FACTOR,
+    TMP_PEN_SENTINELS,
+    TMP_POS_SENTINEL,
+    TMP_SPACE_SENTINEL,
+    TMP_SPRITE_SENTINEL,
     TextBreak,
     TextRun,
     TextStyle,
@@ -272,6 +302,22 @@ DRAW_ORDER_MODES = ("global", "shapes-first", "white-text-last")
 SHAPE_OUTLINE_MODES = ("ring", "underlay", "dilate", "sdf")
 TRIANGLE_MODES = ("asset", "sprite", "sharp")
 SHAPE_SDF_SOURCES = ("rgb", "alpha")
+# First row of customProfileTextColors (id 1): GetMasterColorFromColorId's fallback for an unknown id.
+FIRST_MASTER_TEXT_COLOR = "#444466"
+
+
+def data_alpha(item: dict[str, Any], key: str) -> float:
+    """A ShapeData / IconShapeData alpha: a missing key is 0 (the MessagePack default), clamped to 0..1."""
+
+    try:
+        value = float(item.get(key) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value):
+        return 0.0
+    return max(0.0, min(1.0, value))
+
+
 TEXT_VERTICAL_MODES = (
     "tmp-native",
     "tmp-native-top",
@@ -394,12 +440,12 @@ FULL_CARD_MEMBER_NATIVE_SIZE = (
     round(PREFAB_NATIVE_SIZES["FullSizeCardContentView"][0]),
     round(PREFAB_NATIVE_SIZES["FullSizeCardContentView"][1]),
 )
-GENERAL_NATIVE_SIZES: dict[str, tuple[int, int]] = {
-    # Static data.unity3d prefab RectTransform.sizeDelta values, extracted
-    # into out/general-template-prefabs-cn/metadata.json.
-    "X": (548, 64),
+GENERAL_NATIVE_SIZES: dict[str, tuple[float, float]] = {
+    # Prefab root RectTransform sizes. X, Comment, MusicClearInfo, MusicClearSelectTabInfo and
+    # StoryFavorite follow JP 7.1.0; the rest were extracted from the CN data.unity3d prefabs.
+    "X": (823, 76),
     "EditUserName": (548, 64),
-    "Comment": (638, 190),
+    "Comment": (638, 190.5),
     "TotalPower": (752, 76),
     "Deck": (783, 242),
     "LeaderCard": (940, 530),
@@ -408,40 +454,110 @@ GENERAL_NATIVE_SIZES: dict[str, tuple[int, int]] = {
     "ChallengeLive": (860, 178),
     "CharacterRankAndChallengeStage": (908, 813),
     "CharacterRankAndChallengeStageScroll": (908, 550),
-    "MusicClearInfo": (860, 318),
-    "MusicClearSelectTabInfo": (860, 166),
-    "StoryFavorite": (909, 813),
+    "MusicClearInfo": (880, 380),
+    "MusicClearSelectTabInfo": (880, 238),
+    "StoryFavorite": (908.8, 812.9),
 }
+# GeneralContentView wordings per region, from each server's masterdata wordings.json
+# (WORD_TWITTER, WORD_PLAYER_COMMENT, WORD_DECK_TOTAL_POWER, WORD_DECK_TOTAL_POWER_LIMITE,
+# WORD_MULTI_LIVE, WORD_MVP, WORD_SUPER_STAR, WORD_COUNT, WORD_CHALLENGE_LIVE, WORD_SOLO,
+# WORD_CHARACTER_RANK, WORD_CHALLENGE_STAGE, WORD_CLEAR, WORD_FULL_COMBO, WORD_AP,
+# WORD_STORY_FAVORITE). ``not_set`` is Drawing's own empty story-list text.
 GENERAL_LABELS: dict[str, dict[str, str]] = {
     "cn": {
+        "twitter": "前往X",
         "comment_title": "个性签名",
         "total_power": "综合力",
+        "total_power_limit": "活动限制",
         "multi_live_title": "多人演出",
-        "multi_live_count_suffix": "次",
+        "mvp": "MVP",
+        "super_star": "SUPER \nSTAR",
+        "count_format": "{0}次",
         "challenge_live_title": "挑战演出",
-        "challenge_live_solo": "单人",
+        "challenge_live_solo": "独奏",
         "character_rank_tab": "角色收藏等级",
         "challenge_stage_tab": "挑战舞台",
         "music_clear": "完成",
         "music_full_combo": "FULL COMBO",
-        "music_all_perfect": "ALL PERFECT",
+        "music_ap": "AP",
         "story_favorite_title": "最喜欢的剧情",
         "not_set": "未设置",
     },
     "jp": {
+        "twitter": "Xへ",
         "comment_title": "ひと言",
         "total_power": "総合力",
-        "multi_live_title": "MVP / SUPER STAR",
-        "multi_live_count_suffix": "回",
+        "total_power_limit": "イベント制限",
+        "multi_live_title": "みんなでライブ",
+        "mvp": "MVP",
+        "super_star": "SUPER \nSTAR",
+        "count_format": "{0}回",
         "challenge_live_title": "チャレンジライブ",
         "challenge_live_solo": "ソロ",
         "character_rank_tab": "キャラクターランク",
         "challenge_stage_tab": "チャレンジステージ",
         "music_clear": "クリア",
         "music_full_combo": "フルコンボ",
-        "music_all_perfect": "ALL PERFECT",
+        "music_ap": "AP",
         "story_favorite_title": "お気に入りストーリー",
         "not_set": "未設定",
+    },
+    "tw": {
+        "twitter": "前往X",
+        "comment_title": "留言",
+        "total_power": "綜合力",
+        "total_power_limit": "活動限制",
+        "multi_live_title": "多人LIVE",
+        "mvp": "MVP",
+        "super_star": "SUPER\nSTAR",
+        "count_format": "{0}次",
+        "challenge_live_title": "挑戰LIVE",
+        "challenge_live_solo": "獨唱",
+        "character_rank_tab": "角色等級",
+        "challenge_stage_tab": "挑戰STAGE",
+        "music_clear": "CLEAR",
+        "music_full_combo": "FULL COMBO",
+        "music_ap": "AP",
+        "story_favorite_title": "最愛的劇情",
+        "not_set": "未設定",
+    },
+    "kr": {
+        "twitter": "Twitter로 이동",
+        "comment_title": "한마디",
+        "total_power": "종합 능력치",
+        "total_power_limit": "이벤트 제한",
+        "multi_live_title": "멀티 라이브",
+        "mvp": "MVP",
+        "super_star": "SUPER\nSTAR",
+        "count_format": "{0}회",
+        "challenge_live_title": "챌린지 라이브",
+        "challenge_live_solo": "솔로",
+        "character_rank_tab": "캐릭터 랭크",
+        "challenge_stage_tab": "챌린지 스테이지",
+        "music_clear": "클리어",
+        "music_full_combo": "풀 콤보",
+        "music_ap": "AP",
+        "story_favorite_title": "스토리 즐겨찾기",
+        "not_set": "없음",
+    },
+    "en": {
+        "twitter": "To X(Twitter)",
+        "comment_title": "Comment",
+        "total_power": "Total",
+        "total_power_limit": "",
+        "multi_live_title": "Co-op Show",
+        "mvp": "MVP",
+        "super_star": "SUPER \nSTAR",
+        "count_format": "x{0}",
+        "challenge_live_title": "Challenge Show",
+        "challenge_live_solo": "Solo",
+        "character_rank_tab": "Character Rank",
+        "challenge_stage_tab": "Challenge Level",
+        "music_clear": "Clear",
+        "music_full_combo": "FULL COMBO",
+        "music_ap": "AP",
+        "story_favorite_title": "Favorite Stories",
+        "not_set": "None",
     },
 }
 GENERAL_MUSIC_DIFFICULTIES: tuple[tuple[str, str, tuple[int, int, int, int]], ...] = (
@@ -575,6 +691,11 @@ class StyledLine:
     runs: list[TextRun]
     style: TextStyle
     trailing_newline_count: int = 0
+    # The character that ended the line (LF, VT, U+2028, U+2029) when trailing_newline_count is set.
+    break_char: str = "\n"
+    # Style in effect where the line starts (TMP: m_xAdvance = tag_LineIndent + tag_Indent after a
+    # line feed). ``style`` follows the line to its end.
+    start_style: TextStyle | None = None
 
 
 @dataclass(frozen=True)
@@ -690,6 +811,13 @@ class TMPNativeCharacterInfo:
     style: TextStyle
     metrics: TMPGlyphMetrics
     sdf_scale: float
+    # TMP's own quad padding when it differs from ``vertex_padding`` (the glyph field's padding):
+    # a bold character clamps ``padding`` to ``gradientScale - style_padding`` and widens x by
+    # ``style_padding``. The corners above are TMP's; the field rect is ``vertex_padding`` all round.
+    quad_pad_x: float | None = None
+    quad_pad_y: float | None = None
+    # The corners carry an italic shear (an affine map of the field, not an axis-aligned box).
+    sheared: bool = False
 
 
 @dataclass(frozen=True)
@@ -728,6 +856,9 @@ class TMPNativeTextLayout:
     raw_line_gap: float
     line_spacing_delta: float
     paragraph_spacing: float
+    font_name: str = ""
+    # Set once tmp_aligned_layout has moved every character by TMP's justificationOffset.
+    aligned: bool = False
 
     @property
     def line_layout(self) -> TMPNativeLineLayout:
@@ -934,6 +1065,13 @@ class TMPFontAsset:
     underlay_offset_y: float
     fallback_names: list[str]
     glyphs: Mapping[int, TMPGlyphMetrics]
+    tab_size: float = 10.0
+    underline_offset: float = 0.0
+    underline_thickness: float = 0.0
+    strikethrough_offset: float = 0.0
+    # TMP_FontAsset.boldStyle (style padding of bold characters) and italicStyle (default <i> angle).
+    bold_style: float = 0.75
+    italic_style: float = 35.0
 
     @property
     def has_static_glyphs(self) -> bool:
@@ -1722,6 +1860,12 @@ class TMPFontLibrary:
             underlay_offset_y=_float_first(floats.get("_UnderlayOffsetY")),
             fallback_names=_nonempty_strings(row.get("fallback_font_asset_names")),
             glyphs=cls._load_character_table(base, row, record),
+            tab_size=_float_first(row.get("tab_size"), default=10.0),
+            underline_offset=_float_first(face.get("m_UnderlineOffset")),
+            underline_thickness=_float_first(face.get("m_UnderlineThickness")),
+            strikethrough_offset=_float_first(face.get("m_StrikethroughOffset")),
+            bold_style=_float_or(row.get("bold_style"), 0.75),
+            italic_style=_float_or(row.get("italic_style"), 35.0),
         )
 
     @staticmethod
@@ -1731,6 +1875,13 @@ class TMPFontLibrary:
             for row in metadata.get("materials", [])
             if isinstance(row, dict) and row.get("path_id") is not None
         }
+
+
+def _rgba8(color: str) -> tuple[int, int, int, int]:
+    """ "#rrggbbaa" (or "#rrggbb", opaque) to an RGBA tuple."""
+    value = color.lstrip("#")
+    alpha = int(value[6:8], 16) if len(value) >= 8 else 255
+    return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16), alpha
 
 
 def hex_to_rgba(color: str, alpha: float = 1.0) -> tuple[int, int, int, int]:
@@ -2177,6 +2328,49 @@ def tmp_vertical_alignment(tmp_type: int) -> str:
     return "middle"
 
 
+def _replace_any(value: Any, **changes: Any) -> Any:
+    """dataclasses.replace, or a shallow copy with new attributes for other objects (test doubles)."""
+
+    if hasattr(value, "__dataclass_fields__"):
+        return replace(value, **changes)
+    import copy
+
+    clone = copy.copy(value)
+    for name, new_value in changes.items():
+        setattr(clone, name, new_value)
+    return clone
+
+
+def tmp_frame_fixed_point(next_frame_width: Callable[[float], float | None], width: float, max_width: float) -> float:
+    """The text rect width the game settles on, frame after frame.
+
+    Each LateUpdate sets sizeDelta = preferred + padding, and a rect change makes TMP recompute its
+    preferred values against the new m_marginWidth. Percentage tags make that a map W -> f(W); the
+    rect converges to its fixed point (or grows without bound when f rises as fast as W). f is
+    piecewise linear in W, so a few plain steps followed by secant steps find the point exactly.
+    """
+
+    previous: tuple[float, float] | None = None
+    for step in range(96):
+        following = next_frame_width(width)
+        if following is None:
+            return width
+        if abs(following - width) < 0.01:
+            return following
+        gap = following - width
+        if previous is not None and step >= 4:
+            previous_width, previous_gap = previous
+            slope = (gap - previous_gap) / (width - previous_width) if width != previous_width else 0.0
+            if slope >= 0.0 and gap > 0.0:
+                return max_width  # f grows at least as fast as W: the rect never stops growing
+            previous = (width, gap)
+            width = min(max_width, max(1.0, width - gap / slope)) if slope else following
+            continue
+        previous = (width, gap)
+        width = following
+    return width
+
+
 def tmp_line_offset_x(horizontal: str, box_w: float, line_w: float) -> float:
     remaining = box_w - line_w
     if horizontal == "center":
@@ -2263,6 +2457,7 @@ class PNGRenderer:
         premultiply_alpha_transforms: bool = DEFAULT_PREMULTIPLY_ALPHA_TRANSFORMS,
         tmp_decorative_direct_raster: bool = DEFAULT_TMP_DECORATIVE_DIRECT_RASTER,
         tmp_decorative_alpha_harden: float = 1.0,
+        tmp_direct_rich_text: bool = True,
         max_layer_pixels: int = DEFAULT_MAX_LAYER_PIXELS,
         max_scene_bytes: int = DEFAULT_MAX_SCENE_BYTES,
     ) -> None:
@@ -2284,6 +2479,9 @@ class PNGRenderer:
         self.premultiply_alpha_transforms = premultiply_alpha_transforms
         self.tmp_decorative_direct_raster = tmp_decorative_direct_raster
         self.tmp_decorative_alpha_harden = _positive_float(tmp_decorative_alpha_harden)
+        # Rich TMP text is shaded per glyph at output resolution (as the game's SDF shader does)
+        # instead of shading a layout-resolution layer and resampling the finished pixels.
+        self.tmp_direct_rich_text = tmp_direct_rich_text
         self.max_layer_pixels = _positive_int(max_layer_pixels)
         self.max_scene_bytes = _positive_int(max_scene_bytes)
         self.text_pivot = text_pivot
@@ -2737,7 +2935,8 @@ class PNGRenderer:
     def render_card(self, card: dict[str, Any]) -> Image.Image:
         from src.sekai.profile.custom_profile.pillow_runtime import Image
 
-        img = Image.new("RGBA", (self.canvas_w, self.canvas_h), (255, 255, 255, 255))
+        # ProfileCardView: the white r20 mask graphic, then every element clipped by its stencil.
+        img = card_view_graphic((self.canvas_w, self.canvas_h), self.card_view_scale())
         card_ref = self.native_card_ref(card)
         previous_card_ref = self._current_card_ref
         self._current_card_ref = card_ref
@@ -2745,7 +2944,12 @@ class PNGRenderer:
             self._render_card_contents(img, card_ref, self.build_native_contents(card))
         finally:
             self._current_card_ref = previous_card_ref
-        return img
+        return apply_card_view_mask(img, self.card_view_scale())
+
+    def card_view_scale(self) -> tuple[float, float]:
+        """Output pixels per ProfileCardView unit (the card view fills the whole canvas)."""
+
+        return (self.canvas_w / PROFILE_CARD_VIEW_W, self.canvas_h / PROFILE_CARD_VIEW_H)
 
     def render_content_direct_on_card(self, canvas: Image.Image, content: NativeContent) -> bool:
         if not self.tmp_decorative_direct_raster:
@@ -3018,6 +3222,30 @@ class PNGRenderer:
             return self.stamps.get(item_id, {})
         return {}
 
+    def master_color(self, color_id: Any) -> str:
+        """``GetColorFromColorId``: the master colour's code; an unknown id gets the first master colour.
+
+        ``GetMasterColorFromColorId`` falls back to ``Values.ToArray()[0]`` of the master dictionary,
+        i.e. the first row of customProfileTextColors (id 1, #444466 in every region). Cloud sends only
+        the colours a card references, so the first row is not necessarily in ``self.colors``.
+        """
+
+        try:
+            key = int(color_id or 0)
+        except (TypeError, ValueError):
+            key = 0
+        return self.colors.get(key) or FIRST_MASTER_TEXT_COLOR
+
+    def user_interface_icon_tint(self, item: dict[str, Any]) -> tuple[tuple[int, int, int, int], float]:
+        """IconShapeContentView: the uGUI Image colour is the master colour's RGB with alpha ``alpha``.
+
+        ``GetMasterColorFromColorId`` falls back to the first master colour for an unknown id. The
+        sprites are white, so the vertex colour (a multiply) is what gives the icon its colour.
+        """
+
+        r, g, b, _ = hex_to_rgba(self.master_color(item.get("colorId")))
+        return (r, g, b, 255), data_alpha(item, "alpha")
+
     def render_image_content(
         self,
         kind: str,
@@ -3037,6 +3265,12 @@ class PNGRenderer:
                 generated_data=self.generate_image_data(kind, item, resource),
             )
         image = self.open_checked_image(path, "RGBA")
+        if kind == "user_interface_icon":
+            from src.sekai.profile.custom_profile.pillow_runtime import Image as PillowImage, ImageChops
+
+            color, alpha = self.user_interface_icon_tint(item)
+            tint = PillowImage.new("RGBA", image.size, (*color[:3], round(alpha * 255)))
+            image = ImageChops.multiply(image, tint)
         return image, (image.width / 2, image.height / 2)
 
     def render_general_content(
@@ -3106,6 +3340,65 @@ class PNGRenderer:
             Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
         ]
 
+    def general_labels(self) -> dict[str, str]:
+        """Every GeneralContentView wording for this region (shared by both render backends)."""
+
+        return {key: self.general_text(key) for key in GENERAL_LABELS["jp"]}
+
+    def general_eb_font_path(self) -> Path | None:
+        """FOT-RodinNTLGPro-EB for prefab titles, tabs and tags; None when it is not deployed.
+
+        The game's EB SDF assets come from this font; it sits next to the DB font in the font
+        directory (or is the EB-OnDemand TMP asset's source font).
+        """
+
+        candidates = [self.fonts / "FOT-RodinNTLGPro-EB.otf", self.fonts / "FOT-RodinNTLGPro-EB.ttf"]
+        source = self.tmp_font_library.source_font_path("FOT-RodinNTLGPro-EB-OnDemand")
+        if source is not None:
+            candidates.append(source)
+        for path in candidates:
+            try:
+                if (found := asset_file(path)) is not None and found.is_file():
+                    return found
+            except OSError:
+                continue
+        return None
+
+    def current_event_total_power_limit(self, now_ms: int | None = None) -> int | None:
+        """EventUtility.CreateCurrentEventTotalPowerDataModel: the running event's upperTotalPower.
+
+        The current event is the first ``events`` row with startAt <= now <= aggregateAt; its
+        ``eventTotalPowerLimits`` row caps the shown total power. Callers may instead send the
+        already-resolved ``currentEventTotalPowerLimit``. None when no limit applies.
+        """
+
+        direct = self.resources.get("currentEventTotalPowerLimit")
+        if direct is not None:
+            try:
+                return int(direct)
+            except (TypeError, ValueError):
+                return None
+        events = self.resources.get("events")
+        limits = self.resources.get("eventTotalPowerLimits")
+        if not isinstance(events, list) or not isinstance(limits, list):
+            return None
+        now = int(time.time() * 1000) if now_ms is None else now_ms
+        current = next(
+            (
+                event
+                for event in events
+                if isinstance(event, dict)
+                and int(event.get("startAt", 0) or 0) <= now <= int(event.get("aggregateAt", 0) or 0)
+            ),
+            None,
+        )
+        if current is None:
+            return None
+        for row in limits:
+            if isinstance(row, dict) and int(row.get("eventId", 0) or 0) == int(current.get("id", 0) or 0):
+                return int(row.get("upperTotalPower", 0) or 0)
+        return None
+
     def general_font_path(self) -> Path | None:
         """Resolve the first configured GeneralContentView font without opening it."""
 
@@ -3116,6 +3409,19 @@ class PNGRenderer:
             except OSError:
                 continue
         return None
+
+    def general_eb_font(self, size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+        """EB face for prefab titles and tags; the DB face when the EB font is not deployed."""
+
+        from src.sekai.profile.custom_profile.pillow_runtime import ImageFont
+
+        path = self.general_eb_font_path()
+        if path is not None:
+            try:
+                return ImageFont.truetype(str(path), size)
+            except OSError:
+                pass
+        return self.general_font(size, bold)
 
     def general_font(self, size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         from src.sekai.profile.custom_profile.pillow_runtime import ImageFont
@@ -3149,31 +3455,23 @@ class PNGRenderer:
                         asset_paths[story_favorite_asset_key(story)] = self.story_favorite_image_path(story)
         from src.sekai.profile.custom_profile.pillow_general_prefab import PillowGeneralPrefabAdapter
 
-        adapter = PillowGeneralPrefabAdapter(self.general_font, self.paste_unity_sprite, self.open_rgba)
+        adapter = PillowGeneralPrefabAdapter(
+            self.general_font,
+            self.paste_unity_sprite,
+            self.open_rgba,
+            eb_font_factory=self.general_eb_font,
+        )
         display_list = build_general_prefab_display_list(
             file_name,
             size=GENERAL_NATIVE_SIZES[file_name],
             profile_context=self.profile_context,
-            labels={
-                "comment_title": self.general_text("comment_title"),
-                "total_power": self.general_text("total_power"),
-                "multi_live_title": self.general_text("multi_live_title"),
-                "multi_live_count_suffix": self.general_text("multi_live_count_suffix"),
-                "challenge_live_title": self.general_text("challenge_live_title"),
-                "challenge_live_solo": self.general_text("challenge_live_solo"),
-                "character_rank_tab": self.general_text("character_rank_tab"),
-                "challenge_stage_tab": self.general_text("challenge_stage_tab"),
-                "music_clear": self.general_text("music_clear"),
-                "music_full_combo": self.general_text("music_full_combo"),
-                "music_all_perfect": self.general_text("music_all_perfect"),
-                "story_favorite_title": self.general_text("story_favorite_title"),
-                "not_set": self.general_text("not_set"),
-            },
+            labels=self.general_labels(),
             metrics=adapter,
             palette=GENERAL_PREFAB_PALETTE,
             asset_paths=asset_paths,
             music_difficulties=GENERAL_MUSIC_DIFFICULTIES,
             story_favorite_resources=self.story_favorite_resources,
+            total_power_limit=self.current_event_total_power_limit(),
         )
         return adapter.render(display_list) if display_list is not None else None
 
@@ -3283,8 +3581,16 @@ class PNGRenderer:
         return []
 
     def unity_ui_sprite_candidates(self, name: str) -> list[Path]:
+        if name in LOCALIZED_UI_SPRITE_NAMES:
+            # Wording sprites: the region's own file first; the shared copy (CN wording) only for
+            # a region without an embedded copy of its own (see localized_ui_sprites).
+            regional = [path / self.region / f"{name}.png" for path in self.customprofile_sprite_dirs()]
+            if has_localized_ui_sprite(self.region, name):
+                return regional
+        else:
+            regional = []
         candidates = self.static_unity_ui_sprite_candidates(name)
-        candidates = [path / f"{name}.png" for path in self.customprofile_sprite_dirs()] + candidates
+        candidates = regional + [path / f"{name}.png" for path in self.customprofile_sprite_dirs()] + candidates
         if self.unity_ui_sprite_dir is not None:
             candidates.append(self.unity_ui_sprite_dir / f"{name}.png")
         seen: set[Path] = set()
@@ -3321,6 +3627,13 @@ class PNGRenderer:
         path = self.unity_ui_sprite_path(name)
         if path is not None:
             sprite = self._decode_shared_image(path, "rgba")
+            self._unity_ui_sprite_cache[name] = sprite
+            return sprite
+        embedded = localized_ui_sprite_png(self.region, name) or general_ui_sprite_png(name)
+        if embedded is not None:
+            from src.sekai.profile.custom_profile.pillow_runtime import Image as PillowImage
+
+            sprite = PillowImage.open(io.BytesIO(embedded)).convert("RGBA")
             self._unity_ui_sprite_cache[name] = sprite
             return sprite
         self._unity_ui_sprite_cache[name] = None
@@ -3685,21 +3998,8 @@ class PNGRenderer:
         self.paste_unity_sprite(image, "icon_infomation_wh", icon_rect, tint=UNITY_UI_DARK_TINT)
 
     def render_general_x(self) -> Image.Image:
-        from src.sekai.profile.custom_profile.pillow_runtime import Image, ImageDraw
-
-        size = GENERAL_NATIVE_SIZES["X"]
-        image = Image.new("RGBA", size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(image)
-        base_rect = self.rect_transform_box(size, (0.0, 0.0), (1.0, 1.0), (0.0, 0.0), (0.0, 0.0), (0.5, 0.5))
-        self.paste_unity_sprite(
-            image, "bg_base_r16_wh", base_rect, tint=UNITY_UI_INPUT_TINT, sliced_border=(21, 21, 21, 21)
-        )
-        icon_rect = self.rect_transform_box(size, (0.0, 0.5), (0.0, 0.5), (26.0, 0.0), (38.0, 38.0), (0.5, 0.5))
-        self.draw_x_icon(image, icon_rect)
-        twitter_id = str((self.profile_context.get("userProfile") or {}).get("twitterId", "") or "").strip()
-        text = f"@{twitter_id.removeprefix('@')}" if twitter_id else ""
-        text_rect = self.rect_transform_box(size, (0.5, 0.5), (0.5, 0.5), (26.0, 0.0), (430.0, 32.0), (0.5, 0.5))
-        self.draw_fit_text_rect(draw, text_rect, text, max_size=30, fill=GENERAL_TEMPLATE_TEXT)
+        image = self.render_shared_general_prefab("X")
+        assert image is not None
         return image
 
     def render_general_user_name(self) -> Image.Image:
@@ -3752,6 +4052,10 @@ class PNGRenderer:
                 plan.panel.target_rect,
                 tint=plan.panel.tint,
                 sliced_border=plan.panel.sliced_border,
+            )
+        for empty in plan.empty_slots:
+            self.paste_unity_sprite(
+                image, empty.sprite_name, empty.target_rect, tint=empty.tint, sliced_border=empty.sliced_border
             )
         for slot in plan.slots:
             row = dict(slot.profile_row)
@@ -4207,6 +4511,8 @@ class PNGRenderer:
         if kind == "deck":
             rels.extend(
                 [
+                    # The state's whole texture (600x576; the ``deck`` sprite window is cut from
+                    # it later). A lone ``deck.png`` cannot tell normal from after_training.
                     Path("character") / "member_cutout" / bundle / cutout_file,
                     Path("character") / "member_cutout" / bundle / cutout_trim_file,
                     Path("character") / "member_cutout" / f"{bundle}_rip" / cutout_file,
@@ -4222,6 +4528,8 @@ class PNGRenderer:
                     Path("character") / "member_cutout" / bundle / cutout_trim_file,
                     Path("character") / "member_cutout" / f"{bundle}_rip" / cutout_file,
                     Path("character") / "member_cutout" / f"{bundle}_rip" / cutout_trim_file,
+                    Path("character") / "member_cutout" / bundle / _DECK_IMAGE_FILENAME,
+                    Path("character") / "member_cutout" / f"{bundle}_rip" / _DECK_IMAGE_FILENAME,
                     Path("character") / "member_cutout_trm" / bundle / cutout_file,
                     Path("character") / "member_cutout_trm" / bundle / cutout_trim_file,
                     Path("character") / "member_cutout_trm" / f"{bundle}_rip" / cutout_file,
@@ -4280,11 +4588,26 @@ class PNGRenderer:
     def card_attr_sprite_name(self, card: dict[str, Any], icon_size: int) -> str:
         return f"icon_attribute_{str(card.get('attr', '') or '')}_{icon_size}"
 
+    def card_rarity_after_training(self, card_id: int) -> bool:
+        """The flag UIPartsCardInfoView.RefreshRarity gets: CardViewDataBase.IsTraining.
+
+        With a user card it is ``specialTrainingStatus == "done"`` (UserCard.DoneSpecialTraining,
+        also what FullSizeCardContentView passes); without one, MasterCard.IsOnlyAfterTraining
+        (``initialSpecialTrainingStatus == "done"``). The card's ``defaultImage`` and a card
+        member's ``useAfterSpecialTraining`` only pick the illustration.
+        """
+
+        user_card = self.user_card_for(card_id)
+        if user_card is not None:
+            return str(user_card.get("specialTrainingStatus", "") or "") == "done"
+        card = self.card_master_for(card_id) or {}
+        return str(card.get("initialSpecialTrainingStatus", "") or "") == "done"
+
     def card_star_sprite_name(self, card_id: int) -> str:
         card = self.card_master_for(card_id) or {}
         if str(card.get("cardRarityType", "") or "") == "rarity_birthday":
             return "rarity_birthday"
-        return "rarity_star_afterTraining" if self.card_default_after_training(card_id) else "rarity_star_normal"
+        return "rarity_star_afterTraining" if self.card_rarity_after_training(card_id) else "rarity_star_normal"
 
     def card_master_rank_sprite_name(self, card_id: int, size: str) -> str:
         return f"masterRank_{size}_{self.card_master_rank(card_id)}"
@@ -4302,7 +4625,7 @@ class PNGRenderer:
         star_path = (
             self.static_images
             / "card"
-            / ("rare_star_after_training.png" if self.card_default_after_training(card_id) else "rare_star_normal.png")
+            / ("rare_star_after_training.png" if self.card_rarity_after_training(card_id) else "rare_star_normal.png")
         )
         master_rank = self.card_master_rank(card_id)
         rank_path = self.static_images / "card" / f"train_rank_{master_rank}.png"
@@ -4313,10 +4636,12 @@ class PNGRenderer:
         name: str,
         fallback_path: Path | None = None,
     ) -> CardSpriteRef:
+        path = self.unity_ui_sprite_path(name)
         return CardSpriteRef(
             name=name,
-            path=self.unity_ui_sprite_path(name),
+            path=path,
             fallback_path=fallback_path,
+            embedded_png=(localized_ui_sprite_png(self.region, name) if path is None else None),
         )
 
     def card_prefab_resources(
@@ -4496,6 +4821,7 @@ class PNGRenderer:
             mask=(self.card_sprite_ref(mask_sprite_name) if mask_sprite_name is not None else None),
             render_size=render_size,
             font=CardFontRef(path=self.general_font_path()),
+            source_rect=member_cutout_deck_source_rect(image_header_size(path)),
         )
 
     def draw_small_still_card_overlays(self, image: Image.Image, card_id: int, *, show_detail: bool = True) -> None:
@@ -4802,7 +5128,12 @@ class PNGRenderer:
             group_type=request_group_type,
             honor_rarity=rarity,
             honor_level=level,
-            fc_or_ap_level=str(level) if honor_group_uses_scroll_level(request_group_type) else None,
+            # Live-master honors show the mission progress (clear count) in digits.
+            fc_or_ap_level=(
+                str(self.user_honor_mission_progress_for(honor_id))
+                if honor_group_uses_scroll_level(request_group_type)
+                else None
+            ),
             is_main_honor=full_size,
             honor_img_path=self.honor_request_path(honor_path),
             rank_img_path=self.honor_request_path(rank_path),
@@ -4869,8 +5200,10 @@ class PNGRenderer:
         ``min((level - 1) // 10, 9)`` and nothing is drawn below tier 1 (level <= 10).
         """
 
-        if not bool_from_profile(group.get("isMedalDisplayed", False)) or not honor.get("levels"):
+        if not bool_from_profile(group.get("isMedalDisplayed", False)) or len(honor.get("levels") or []) <= 1:
             return None
+        if str(group.get("honorType", "") or "") == "rank_match":
+            return None  # UIPartsRankLiveHonorImage has no medal
         if level - 1 < 10:
             return None
         tier = min((level - 1) // 10, 9)
@@ -5164,8 +5497,17 @@ class PNGRenderer:
             word_img_path=self.honor_request_path(word_path),
             lv_img_path=self.honor_request_path(lv_path),
             lv6_img_path=self.honor_request_path(lv6_path),
+            bonds_color=self.game_character_unit_color(display_slots[0][0]),
+            bonds_color2=self.game_character_unit_color(display_slots[1][0]),
         )
         return request
+
+    def game_character_unit_color(self, unit_id: int) -> str | None:
+        """CharacterUtility.GetCharacterUnitColor: the unit row's ``colorCode``."""
+
+        unit = self.game_character_units.get(unit_id)
+        color = str((unit or {}).get("colorCode", "") or "")
+        return color or None
 
     def game_character_id_for_unit(self, unit_id: int) -> int:
         unit = self.game_character_units.get(unit_id)
@@ -5237,6 +5579,9 @@ class PNGRenderer:
         path = self.resource_path(resource)
         if path:
             image = self.open_checked_image(path, "RGBA")
+            if collection_type == "can_badge":
+                # Material UI/Materials/badgeSprite at rest: 0.96 * rgb + specular (badge_lighting).
+                image = apply_badge_lighting(image)
             return image, (image.width / 2, image.height / 2)
         if collection_type == "omikuji":
             return self.render_omikuji_collection_content(item, resource)
@@ -5680,8 +6025,8 @@ class PNGRenderer:
             "id": content_data_id("shape", item),
             "colorId": int(item.get("colorId", 0) or 0),
             "outlineColorId": int(item.get("outlineColorId", 0) or 0),
-            "alpha": float(item.get("alpha", 1.0) if item.get("alpha") is not None else 1.0),
-            "outlineAlpha": float(item.get("outlineAlpha", 0.0) or 0.0),
+            "alpha": data_alpha(item, "alpha"),
+            "outlineAlpha": data_alpha(item, "outlineAlpha"),
             "outlineSize": float(item.get("outlineSize", 0.0) or 0.0),
         }
 
@@ -5747,6 +6092,8 @@ class PNGRenderer:
         if card_member_type == 1:
             rels.extend(
                 [
+                    # The state's whole texture (600x576; the ``deck`` sprite window is cut from
+                    # it later). A lone ``deck.png`` cannot tell normal from after_training.
                     Path("character") / "member_cutout" / bundle / cutout_file,
                     Path("character") / "member_cutout" / bundle / cutout_trim_file,
                     Path("character") / "member_cutout" / f"{bundle}_rip" / cutout_file,
@@ -5878,8 +6225,14 @@ class PNGRenderer:
         return 0
 
     def user_honor_mission_progress_for(self, honor_id: int) -> int:
+        """HonorUtility.TryFindUserHonorMissionProgress: the first userHonorMissions row whose
+        ``honorMissionType`` is the honor's; 0 when the honor has no mission or no row matches."""
+
+        mission_type = str((self.honors.get(honor_id) or {}).get("honorMissionType", "") or "")
+        if not mission_type:
+            return 0
         for row in self.profile_context.get("userHonorMissions", []) or []:
-            if (progress := self._honor_mission_row_progress(row, honor_id)) is not None:
+            if (progress := self._honor_mission_row_progress(row, mission_type)) is not None:
                 return progress
         return 0
 
@@ -6117,8 +6470,9 @@ class PNGRenderer:
         sx = float(scale.get("x") or 1.0)
         sy = float(scale.get("y") or sx or 1.0)
         if scale_consumed:
-            sx = 1.0
-            sy = 1.0
+            # The layer already has the scale's magnitude; its sign (a mirror) is still to apply.
+            sx = math.copysign(1.0, sx)
+            sy = math.copysign(1.0, sy)
         angle = self.rotation_sign * unity_rotation_degrees(object_data.get("rotation", {}))
         anchor = self.unity_point(object_data.get("position", {}))
         return LayerTransformInputs(
@@ -6142,6 +6496,16 @@ class PNGRenderer:
         inputs = self.layer_transform_inputs(local, object_data, content_kind)
         layer, pivot = inputs.layer, inputs.pivot
         sx, sy = inputs.object_scale
+        # A negative object scale mirrors the layer about its pivot (Unity's negative
+        # localScale), before the rotation; the resize then uses the magnitude.
+        if sx < 0.0:
+            layer = layer.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            pivot = (layer.width - pivot[0], pivot[1])
+            sx = -sx
+        if sy < 0.0:
+            layer = layer.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+            pivot = (pivot[0], layer.height - pivot[1])
+            sy = -sy
         if not math.isclose(sx, 1.0, abs_tol=1.0e-9) or not math.isclose(sy, 1.0, abs_tol=1.0e-9):
             new_w = max(1, round(layer.width * sx))
             new_h = max(1, round(layer.height * sy))
@@ -6305,10 +6669,10 @@ class PNGRenderer:
             max_pixels=self.max_layer_pixels,
             label=f"custom profile shape {resource_file or path.name}",
         )
-        fill_color = self.colors.get(int(item.get("colorId", 0)), "#ffffff")
-        fill_alpha_value = float(item.get("alpha", 1.0))
+        fill_color = self.master_color(item.get("colorId"))
+        fill_alpha_value = data_alpha(item, "alpha")
         fill = Image.new("RGBA", size, hex_to_rgba(fill_color, fill_alpha_value))
-        outline_alpha = float(item.get("outlineAlpha", 0.0))
+        outline_alpha = data_alpha(item, "outlineAlpha")
         outline_size = float(item.get("outlineSize", 0.0))
         if self.shape_outline_mode == "sdf":
             output_size = None
@@ -6316,8 +6680,9 @@ class PNGRenderer:
             scale_consumed = False
             if self.shape_sdf_screen_fwidth:
                 scale = item.get("objectData", {}).get("scale", {})
-                sx = float(scale.get("x") or 1.0)
-                sy = float(scale.get("y") or sx or 1.0)
+                # The magnitude; prepare_transformed_layer applies the sign as a mirror.
+                sx = abs(float(scale.get("x") or 1.0))
+                sy = abs(float(scale.get("y") or scale.get("x") or 1.0))
                 output_size = (max(1, round(size[0] * sx)), max(1, round(size[1] * sy)))
                 try:
                     ensure_raster_size(
@@ -6336,7 +6701,7 @@ class PNGRenderer:
                 resource_file,
                 fill_color,
                 fill_alpha_value,
-                self.colors.get(int(item.get("outlineColorId", 0)), "#ffffff"),
+                self.master_color(item.get("outlineColorId")),
                 outline_alpha,
                 outline_size,
                 output_size,
@@ -6358,7 +6723,7 @@ class PNGRenderer:
                 outline = Image.new(
                     "RGBA",
                     size,
-                    hex_to_rgba(self.colors.get(int(item.get("outlineColorId", 0)), "#ffffff"), outline_alpha),
+                    hex_to_rgba(self.master_color(item.get("outlineColorId")), outline_alpha),
                 )
                 outline.putalpha(ImageChops.multiply(ring_alpha, Image.new("L", size, round(255 * outline_alpha))))
                 base = Image.new("RGBA", size, (0, 0, 0, 0))
@@ -6376,7 +6741,7 @@ class PNGRenderer:
             outline = Image.new(
                 "RGBA",
                 out_size,
-                hex_to_rgba(self.colors.get(int(item.get("outlineColorId", 0)), "#ffffff"), outline_alpha),
+                hex_to_rgba(self.master_color(item.get("outlineColorId")), outline_alpha),
             )
             outline.putalpha(ImageChops.multiply(out_alpha, Image.new("L", out_size, round(255 * outline_alpha))))
             base = Image.new("RGBA", out_size, (0, 0, 0, 0))
@@ -6673,11 +7038,41 @@ class PNGRenderer:
 
         from src.sekai.profile.custom_profile.rotation_geometry import expanded_rotation
 
-        retained_bytes = sum(len(field.pixels) for field, *_ in fields)
+        retained_bytes = sum(len(field[0].pixels) for field in fields if not isinstance(field, TMPSpriteQuad))
         glyphs = []
         bounds = None
-        for field, asset, style, x, y in fields:
+        for entry in fields:
+            if isinstance(entry, TMPSpriteQuad):
+                glyphs.append(entry)
+                x0, y0, x1, y1 = entry.bounds()
+                current = (
+                    max(0, math.floor(x0)),
+                    max(0, math.floor(y0)),
+                    min(layout.size[0], math.ceil(x1)),
+                    min(layout.size[1], math.ceil(y1)),
+                )
+                if current[0] < current[2] and current[1] < current[3]:
+                    bounds = (
+                        current
+                        if bounds is None
+                        else (
+                            min(bounds[0], current[0]),
+                            min(bounds[1], current[1]),
+                            max(bounds[2], current[2]),
+                            max(bounds[3], current[3]),
+                        )
+                    )
+                continue
+            field, asset, style, x, y, *geometry = entry
             scalars = self.tmp_sdf_shading_scalars(asset, style, layout.outline_color, layout.outline_dilate, None)
+            if geometry:
+                # A sheared (italic) glyph: warp its field into the parallelogram here, before
+                # shading, and place the axis-aligned result (no separate rotation).
+                warped = self.tmp_warp_field_to_corners(field, geometry[1])
+                if warped is None:
+                    continue
+                field, x, y = warped
+                style = replace(style, rotate=0.0)
             left, top = round(x), round(y)
 
             samples = np.asarray(field, dtype=np.float32)
@@ -6768,8 +7163,9 @@ class PNGRenderer:
                 outline_dilate,
             )
         else:
+            start_offsets = self.tmp_line_start_offsets(mesh_text_layout, horizontal_align, box_w)
             for line_index, line_info in enumerate(mesh_text_layout.lines):
-                line_x = tmp_line_offset_x(horizontal_align, box_w, line_info.width)
+                line_x = start_offsets.get(line_info.index, 0.0)
                 for run, x, _ in line_info.run_metrics:
                     draw_x = rect_origin_x + line_x + x
                     if native_baselines is not None:
@@ -6832,6 +7228,7 @@ class PNGRenderer:
         native_lines: list[TMPNativeLineInfo] = []
         characters: list[TMPNativeCharacterInfo] = []
         native_margin_width = max(0.0, float(margin_width or 0.0))
+        lines = resolve_tmp_pos_percent(lines, native_margin_width)
 
         for line_index, line in enumerate(lines):
             run_metrics, line_width, line_min_x, line_max_x, line_dominant_size = self.tmp_native_measure_line_runs(
@@ -6853,10 +7250,13 @@ class PNGRenderer:
             x_advance = self.tmp_native_line_initial_x(line, native_margin_width)
             has_line_character = False
             line_break_adjusted_ascender: float | None = None
+            # CalculatePreferredValues: a carriage return keeps max(maxXAdvance, m_xAdvance) (the pen
+            # after the CR's own advance) before GenerateTextMesh moves the pen back to tag_Indent.
+            carriage_return_width = 0.0
 
             for run_index, run in enumerate(line.runs):
                 for char in run.text:
-                    if char in {"\r", "\n"}:
+                    if char == "\n":
                         continue
                     has_line_character = True
                     (
@@ -6884,6 +7284,9 @@ class PNGRenderer:
                         source_metrics_only=source_metrics_only,
                     )
                     characters.append(char_info)
+                    if char == "\r":
+                        carriage_return_width = max(carriage_return_width, abs(x_advance))
+                        x_advance = run.style.indent + native_margin_width * (run.style.indent_percent or 0.0)
                 next_run = line.runs[run_index + 1] if run_index + 1 < len(line.runs) else None
                 next_style = next_run.style if next_run is not None else line.style
                 if self.tmp_closes_cspace_before_next_run(run.style, next_style):
@@ -6990,7 +7393,10 @@ class PNGRenderer:
                     font_name,
                     font_path,
                     source_metrics_only=source_metrics_only,
-                ),
+                    line_characters=characters[first_character_index:],
+                )
+                + self.tmp_line_tag_margins(characters[first_character_index:], native_margin_width),
+                carriage_return_width,
             )
             accumulated_line_height = max(accumulated_line_height, -baseline + line_height)
             native_lines.append(
@@ -7015,7 +7421,8 @@ class PNGRenderer:
 
             if line_index + 1 >= len(lines):
                 continue
-            if line.style.line_height is None:
+            explicit_line_height = self.tmp_style_line_height(line.style, font_name)
+            if explicit_line_height is None:
                 line_break_ascender = (
                     line_break_adjusted_ascender if line_break_adjusted_ascender is not None else max_line_ascender
                 )
@@ -7029,10 +7436,7 @@ class PNGRenderer:
                 start_of_line_ascender = line_break_ascender
                 is_driven_line_spacing = False
             else:
-                line_offset += (
-                    self.tmp_explicit_line_height(line.style.line_height)
-                    + (line_spacing + paragraph_spacing) * current_em_scale
-                )
+                line_offset += explicit_line_height + (line_spacing + paragraph_spacing) * current_em_scale
                 is_driven_line_spacing = True
 
         if not native_lines:
@@ -7063,6 +7467,7 @@ class PNGRenderer:
             raw_line_gap=raw_line_gap,
             line_spacing_delta=line_spacing_delta,
             paragraph_spacing=paragraph_spacing,
+            font_name=font_name,
         )
 
     def tmp_native_measure_line_runs(
@@ -7125,12 +7530,17 @@ class PNGRenderer:
                     raw_bbox_right + vertex_padding,
                     vertex_scale_x,
                 )
+            is_pen_run = is_tmp_pen_run(run)
+            if is_pen_run and TMP_POS_SENTINEL in run.text:
+                # <pos> moves the pen to an absolute position: the run "advances" to that target.
+                run_w = self.tmp_pos_target(run.style, margin_width) - x
             run_metrics.append((run, x, run_w))
-            line_min_x = x + raw_bbox_left if line_min_x is None else min(line_min_x, x + raw_bbox_left)
-            line_max_x = x + raw_bbox_right if line_max_x is None else max(line_max_x, x + raw_bbox_right)
+            if not is_pen_run:
+                line_min_x = x + raw_bbox_left if line_min_x is None else min(line_min_x, x + raw_bbox_left)
+                line_max_x = x + raw_bbox_right if line_max_x is None else max(line_max_x, x + raw_bbox_right)
             x += run_w
             next_run = line.runs[run_index + 1] if run_index + 1 < len(line.runs) else None
-            if next_run is not None:
+            if next_run is not None and not is_pen_run:
                 x += self.tmp_inter_run_spacing_advance(
                     run.style,
                     next_run.style,
@@ -7178,14 +7588,20 @@ class PNGRenderer:
             source_metrics_only=source_metrics_only,
         )
         baseline_offset = self.tmp_native_baseline_offset(style)
-        element_ascender, element_descender = self.tmp_native_style_extents(font_name, style)
+        is_sprite = char == TMP_SPRITE_SENTINEL and style.sprite is not None
+        if is_sprite:
+            element_ascender, element_descender = self.tmp_sprite_style_extents(font_name, style)
+        else:
+            element_ascender, element_descender = self.tmp_native_style_extents(font_name, style)
         element_ascender += baseline_offset
         element_descender += baseline_offset
         adjusted_ascender = element_ascender
         adjusted_descender = element_descender
         if abs(baseline_offset) > 0.0:
-            adjusted_ascender = max(element_ascender - baseline_offset, adjusted_ascender)
-            adjusted_descender = min(element_descender - baseline_offset, adjusted_descender)
+            # (elementAscender - m_baselineOffset) / m_fontScaleMultiplier
+            script_scale = style.script_scale or 1.0
+            adjusted_ascender = max((element_ascender - baseline_offset) / script_scale, adjusted_ascender)
+            adjusted_descender = min((element_descender - baseline_offset) / script_scale, adjusted_descender)
 
         is_white_space = char.isspace()
         is_first_character_of_line = char_index == first_character_index
@@ -7202,13 +7618,16 @@ class PNGRenderer:
             char_ascender = max_line_ascender - line_offset
             char_descender = max_line_descender - line_offset
 
-        visible = self.tmp_native_visible_character(char)
+        # A tab takes TMP's visible-character branch but is marked invisible there (isVisible = false).
+        visible = self.tmp_native_visible_character(char) and char != "\t"
         if visible:
             visible_character_count += 1
         advance_scale_x = self.tmp_native_layout_advance_scale_x(style, layout_mode)
         vertex_scale_x = self.tmp_native_vertex_scale_x(style)
         sdf_scale = self.tmp_native_character_sdf_scale(font_name, style)
-        vertex_padding = self.tmp_native_vertex_padding(font_name, style, outline_dilate)
+        # A sprite quad has no padding (GenerateTextMesh sets padding = 0 for sprites; the font
+        # material's normal-style padding is 0 for the custom-profile fonts).
+        vertex_padding = 0.0 if is_sprite else self.tmp_native_vertex_padding(font_name, style, outline_dilate)
         glyph_origin_x = x_advance
         if style.mspace is not None:
             glyph_origin_x += self.tmp_mspace_glyph_offset(style.mspace, metrics)
@@ -7216,10 +7635,18 @@ class PNGRenderer:
         raw_right_x = raw_left_x + metrics.width
         raw_top_y = metrics.bearing_y
         raw_bottom_y = metrics.bearing_y - metrics.height
-        raw_padded_left_x = raw_left_x - vertex_padding
-        raw_padded_right_x = raw_right_x + vertex_padding
-        top_y = raw_top_y + vertex_padding
-        bottom_y = raw_bottom_y - vertex_padding
+        quad_pad_x, quad_pad_y, style_padding = self.tmp_native_quad_padding(
+            font_name, style, vertex_padding, outline_dilate, is_sprite
+        )
+        raw_padded_left_x = raw_left_x - quad_pad_x
+        raw_padded_right_x = raw_right_x + quad_pad_x
+        # TMP: top_left.y = (bearingY + padding) * scale - m_lineOffset + m_baselineOffset, so a
+        # <voffset> / <sup> / <sub> character's quad sits above (below) the line baseline.
+        top_y = raw_top_y + quad_pad_y + baseline_offset
+        bottom_y = raw_bottom_y - quad_pad_y + baseline_offset
+        shear = (
+            None if is_sprite else self.tmp_native_italic_shear(font_name, style, metrics, quad_pad_y, style_padding)
+        )
         (
             bottom_left_x,
             bottom_left_y,
@@ -7236,6 +7663,7 @@ class PNGRenderer:
             bottom_y,
             style,
             vertex_scale_x,
+            shear=shear,
         )
         next_x_advance = self.tmp_native_next_x_advance(
             x_advance,
@@ -7272,6 +7700,9 @@ class PNGRenderer:
             raw_top_y=raw_top_y,
             raw_bottom_y=raw_bottom_y,
             baseline=-line_offset + baseline_offset,
+            quad_pad_x=None if quad_pad_x == vertex_padding else quad_pad_x,
+            quad_pad_y=None if quad_pad_y == vertex_padding else quad_pad_y,
+            sheared=shear is not None,
             ascender=char_ascender,
             descender=char_descender,
             adjusted_ascender=char_adjusted_ascender,
@@ -7300,9 +7731,24 @@ class PNGRenderer:
         advance_scale_x: float,
         current_em_scale: float,
     ) -> float:
+        if char == TMP_SPACE_SENTINEL:
+            # <space=N> adds N to m_xAdvance; it is no character, so no character spacing follows it.
+            return x_advance + style.space_advance
+        if char == TMP_POS_SENTINEL:
+            # <pos=N> sets m_xAdvance to N.
+            return self.tmp_pos_target(style, 0.0)
         font_size = style.size * self.tmp_font_scale
+        if char == TMP_SPRITE_SENTINEL and style.sprite is not None:
+            # boldSpacingAdjustment is 0 for sprites (the bold branch is for characters only).
+            if style.mspace is not None:
+                return x_advance + self.tmp_mspace_advance(style.mspace)
+            return (
+                x_advance
+                + metrics.advance * advance_scale_x
+                + self.tmp_character_spacing_advance(replace(style, bold=False), font_name, font_size, current_em_scale)
+            )
         if char == "\t":
-            tab_size = self.tmp_font_library.tab_advance(font_name, font_size) or max(1.0, style.size * 4.0)
+            tab_size = self.tmp_tab_stop(font_name, style) or max(1.0, style.size * 4.0)
             tabs = math.ceil(x_advance / tab_size) * tab_size
             return tabs if tabs > x_advance else x_advance + tab_size
         if style.mspace is not None:
@@ -7351,7 +7797,7 @@ class PNGRenderer:
                 advance_scale_x,
                 current_em_scale,
             )
-            if idx == last_index:
+            if idx == last_index and char not in TMP_PEN_SENTINELS:
                 next_x -= self.tmp_character_spacing_advance(
                     run.style,
                     font_name,
@@ -7382,6 +7828,51 @@ class PNGRenderer:
         # run-style transition, so character-level layout mirrors that rollback.
         return abs(style.cspace) >= 1.0e-6 and abs(next_style.cspace) < 1.0e-6
 
+    def tmp_sprite_element_scale(self, font_name: str, style: TextStyle) -> float:
+        """currentElementScale of a sprite whose asset has no face info (EmojiOne):
+        fontAsset.ascentLine / glyph.height * sprite.scale * glyph.scale * m_currentFontSize /
+        fontAsset.pointSize * fontAsset.scale. m_fontScaleMultiplier (<sup> / <sub>) does not apply."""
+
+        sprite = style.sprite
+        assert sprite is not None
+        glyph = sprite.glyph
+        size = style.size / (style.script_scale or 1.0)
+        asset = self.tmp_font_library.active_asset(font_name)
+        ascent_line = asset.ascent_line if asset is not None and asset.point_size > 0 else TMP_FACE_POINT_SIZE * 0.9
+        return (
+            ascent_line
+            / glyph.height
+            * sprite.character.scale
+            * glyph.scale
+            * self.tmp_native_element_scale(font_name, size)
+        )
+
+    def tmp_sprite_glyph_metrics(self, font_name: str, style: TextStyle) -> TMPGlyphMetrics:
+        sprite = style.sprite
+        assert sprite is not None
+        glyph = sprite.glyph
+        scale = self.tmp_sprite_element_scale(font_name, style)
+        x, y, width, height = glyph.rect
+        return TMPGlyphMetrics(
+            glyph.width * scale,
+            glyph.height * scale,
+            glyph.bearing_x * scale,
+            glyph.bearing_y * scale,
+            glyph.advance * scale,
+            x,
+            y,
+            width,
+            height,
+            glyph.scale,
+            -1,
+        )
+
+    def tmp_sprite_style_extents(self, font_name: str, style: TextStyle) -> tuple[float, float]:
+        """Sprite ascender / descender: the font's ascent / descent lines at m_currentFontSize."""
+
+        size = style.size / (style.script_scale or 1.0)
+        return self.tmp_native_style_extents(font_name, replace(style, size=size, script_scale=1.0, sprite=None))
+
     def tmp_native_glyph_metrics(
         self,
         font_name: str,
@@ -7391,7 +7882,11 @@ class PNGRenderer:
         *,
         source_metrics_only: bool = False,
     ) -> TMPGlyphMetrics:
-        if char in {"\r", "\n", "\x03"}:
+        if char == TMP_SPRITE_SENTINEL and style.sprite is not None:
+            return self.tmp_sprite_glyph_metrics(font_name, style)
+        # TMP_FontAsset.AddSynthesizedCharacter gives CR a zero-width glyph only when the source font
+        # has none; every game font maps U+000D to its space glyph, so a CR advances like a space.
+        if char in {"\n", "\x03"} or char in TMP_PEN_SENTINELS or char in TMP_SYNTHESIZED_ZERO_WIDTH:
             return self.tmp_zero_glyph_metrics()
         font_size = style.size * self.tmp_font_scale
         if source_metrics_only:
@@ -7424,17 +7919,139 @@ class PNGRenderer:
         )
 
     def tmp_native_visible_character(self, char: str) -> bool:
-        return char == "\t" or (not char.isspace() and char not in {"\u200b", "\u00ad", "\x03"})
+        return char == "\t" or (
+            not char.isspace() and char not in {"\u200b", "\u00ad", "\x03"} and char not in TMP_PEN_SENTINELS
+        )
+
+    def tmp_line_tag_margins(self, line_characters: list[TMPNativeCharacterInfo], margin_width: float) -> float:
+        """CalculatePreferredValues adds lineMarginLeft + lineMarginRight: the tag margins in effect at
+        the line's last visible character (tabs included). A line without one adds nothing new."""
+
+        for info in reversed(line_characters):
+            if info.char in TMP_PEN_SENTINELS or not tmp_visible_branch(info.char):
+                continue
+            left, right = resolve_tmp_margins(info.style, margin_width)
+            return left + right
+        return 0.0
+
+    def tmp_max_advance_offset(self, font_name: str, style: TextStyle) -> float:
+        """(normalSpacingOffset + boldSpacing) * currentEmScale - m_cSpacing at the end of a line."""
+
+        em_scale = self.tmp_native_current_em_scale(style.size)
+        spacing = self.tmp_normal_spacing_advance(font_name, style.size, em_scale)
+        if style.bold:
+            spacing += self.tmp_bold_spacing_advance(font_name, style.size, em_scale)
+        return spacing - self.tmp_cspace_advance(style.cspace)
+
+    def tmp_aligned_layout(
+        self, layout: TMPNativeTextLayout, horizontal_align: str, margin_width: float
+    ) -> TMPNativeTextLayout:
+        """Move every character by TMP's justificationOffset.x (tmp_alignment); idempotent.
+
+        ``margin_width`` is the text RectTransform width (preferred width + padding): TMP's
+        m_marginWidth, against which percentage margins and widths resolve as well.
+        """
+
+        if getattr(layout, "aligned", False):
+            return layout
+        font_name = getattr(layout, "font_name", "")
+
+        def tmp_char(info: Any) -> str:
+            # The layout lays every line break out as "\n"; TMP keeps the character that broke the line.
+            if info.char == "\n" and 0 <= info.line_index < len(layout.lines):
+                styled_line = getattr(layout.lines[info.line_index], "styled_line", None)
+                return getattr(styled_line, "break_char", "\n") or "\n"
+            return info.char
+
+        align_chars = [
+            AlignCharacter(
+                index=position,
+                char=tmp_char(info),
+                line=info.line_index,
+                x_advance=getattr(info, "x_advance", 0.0),
+                bottom_left_x=getattr(info, "bottom_left_x", 0.0),
+                top_right_x=getattr(info, "top_right_x", 0.0),
+                style=info.style,
+            )
+            for position, info in enumerate(info for info in layout.characters if info.char not in TMP_PEN_SENTINELS)
+        ]
+        line_infos = tmp_line_alignment_infos(
+            align_chars,
+            len(layout.lines),
+            horizontal_align if horizontal_align in TMP_ALIGNMENTS else "left",
+            margin_width,
+            lambda style: self.tmp_max_advance_offset(font_name, style),
+        )
+        tmp_offsets = iter(tmp_justification_offsets(align_chars, line_infos))
+        offset = 0.0
+        characters: list[TMPNativeCharacterInfo] = []
+        line_offsets: dict[int, float] = {}
+        for info in layout.characters:
+            if info.char not in TMP_PEN_SENTINELS:
+                offset = next(tmp_offsets)
+            line_offsets.setdefault(info.line_index, offset)
+            if not offset:
+                characters.append(info)
+                continue
+            characters.append(
+                _replace_any(
+                    info,
+                    x_origin=info.x_origin + offset,
+                    x_advance=info.x_advance + offset,
+                    glyph_origin_x=info.glyph_origin_x + offset,
+                    bottom_left_x=info.bottom_left_x + offset,
+                    top_left_x=info.top_left_x + offset,
+                    top_right_x=info.top_right_x + offset,
+                    bottom_right_x=info.bottom_right_x + offset,
+                    raw_left_x=info.raw_left_x + offset,
+                    raw_right_x=info.raw_right_x + offset,
+                )
+            )
+        lines = [
+            _replace_any(
+                line,
+                line_extents_min_x=getattr(line, "line_extents_min_x", 0.0) + line_offsets.get(line.index, 0.0),
+                line_extents_max_x=getattr(line, "line_extents_max_x", 0.0) + line_offsets.get(line.index, 0.0),
+            )
+            for line in layout.lines
+        ]
+        return _replace_any(layout, characters=characters, lines=lines, aligned=True)
+
+    def tmp_line_start_offsets(
+        self, layout: TMPNativeTextLayout, horizontal_align: str, margin_width: float
+    ) -> dict[int, float]:
+        """The justificationOffset of each line's first character (for the run-based fallback paths)."""
+
+        aligned = self.tmp_aligned_layout(layout, horizontal_align, margin_width)
+        offsets: dict[int, float] = {}
+        for before, after in zip(layout.characters, aligned.characters, strict=True):
+            offsets.setdefault(before.line_index, after.x_origin - before.x_origin)
+        return offsets
 
     def tmp_native_line_initial_x(self, line: StyledLine, margin_width: float = 0.0) -> float:
-        return line.style.indent + line.style.line_indent + self.tmp_style_percent_indent(line.style, margin_width)
+        style = line.start_style or line.style
+        return style.indent + style.line_indent + self.tmp_style_percent_indent(style, margin_width)
 
     def tmp_style_percent_indent(self, style: TextStyle, margin_width: float) -> float:
         percent = (style.indent_percent or 0.0) + (style.line_indent_percent or 0.0)
         return margin_width * percent
 
     def tmp_line_indent_percent(self, line: StyledLine) -> float:
-        return (line.style.indent_percent or 0.0) + (line.style.line_indent_percent or 0.0)
+        style = line.start_style or line.style
+        return (style.indent_percent or 0.0) + (style.line_indent_percent or 0.0)
+
+    def tmp_lines_have_percent_lengths(self, lines: list[StyledLine]) -> bool:
+        """<pos=N%> or a percentage <margin>: the preferred width then depends on the rect width too."""
+
+        for line in lines:
+            for run in line.runs:
+                style = run.style
+                if run.text == TMP_POS_SENTINEL and style.pos_percent is not None:
+                    return True
+                for margin in (getattr(style, "margin_left", None), getattr(style, "margin_right", None)):
+                    if margin is not None and margin.percent:
+                        return True
+        return False
 
     def tmp_lines_have_percent_indent(self, lines: list[StyledLine]) -> bool:
         return any(abs(self.tmp_line_indent_percent(line)) > 1.0e-8 for line in lines)
@@ -7452,9 +8069,10 @@ class PNGRenderer:
         *,
         source_metrics_only: bool = False,
     ) -> float | None:
-        if not self.tmp_lines_have_percent_indent(lines) or zero_margin_layout is None:
+        has_other = self.tmp_lines_have_percent_lengths(lines)
+        if not (self.tmp_lines_have_percent_indent(lines) or has_other) or zero_margin_layout is None:
             return None
-        if self.tmp_box_mode == "preferred":
+        if self.tmp_box_mode == "preferred" and not has_other:
             padding_x = max(0.0, self.tmp_preferred_padding_x)
             margin_width = zero_margin_layout.preferred_width + padding_x
             for line in zero_margin_layout.lines:
@@ -7473,7 +8091,8 @@ class PNGRenderer:
             zero_margin_layout.preferred_width,
             zero_margin_layout.content_height,
         )[0]
-        for _ in range(64):
+
+        def next_frame_width(width: float) -> float | None:
             layout = self.tmp_native_text_layout(
                 lines,
                 font_name,
@@ -7483,17 +8102,15 @@ class PNGRenderer:
                 dominant_size,
                 "preferred",
                 outline_dilate,
-                margin_width,
+                width,
                 **({"source_metrics_only": True} if source_metrics_only else {}),
             )
             if layout is None:
-                return margin_width
-            next_width = self.tmp_text_box_size(layout.dominant_size, layout.preferred_width, layout.content_height)[0]
-            next_width = min(TMP_PERCENT_INDENT_MAX_MARGIN_WIDTH, max(1.0, next_width))
-            if abs(next_width - margin_width) < 0.01:
-                return next_width
-            margin_width = next_width
-        return margin_width
+                return None
+            box = self.tmp_text_box_size(layout.dominant_size, layout.preferred_width, layout.content_height)[0]
+            return min(TMP_PERCENT_INDENT_MAX_MARGIN_WIDTH, max(1.0, box))
+
+        return tmp_frame_fixed_point(next_frame_width, margin_width, TMP_PERCENT_INDENT_MAX_MARGIN_WIDTH)
 
     def tmp_native_current_em_scale(self, font_size: float) -> float:
         return font_size * 0.01
@@ -7556,11 +8173,11 @@ class PNGRenderer:
         bottom = box_h
         if native_baselines is None:
             return left, top, right, bottom
+        layout = self.tmp_aligned_layout(layout, horizontal_align, box_w)
         for char in layout.characters:
             if not char.visible:
                 continue
-            line = layout.lines[char.line_index]
-            line_x = tmp_line_offset_x(horizontal_align, box_w, line.width)
+            line_x = 0.0
             baseline_y = native_baselines[char.line_index]
             xs = (
                 char.bottom_left_x,
@@ -7627,10 +8244,10 @@ class PNGRenderer:
             font_asset_name=asset.name if asset is not None else None,
             text=data.text,
             font_size=data.font_size,
-            font_color=self.colors.get(data.font_color_id, "#444466"),
+            font_color=self.master_color(data.font_color_id),
             align=data.align,
             tmp_line_spacing=data.line_spacing * face_scale * self.tmp_line_spacing_factor,
-            underlay_color=self.colors.get(data.outline_color_id, "#444466"),
+            underlay_color=self.master_color(data.outline_color_id),
             underlay_dilate=data.outline_size,
         )
 
@@ -7995,6 +8612,32 @@ class PNGRenderer:
             return max(1.0, style_size * ratio * self.tmp_font_scale / TMP_FACE_SCALE)
         return max(1.0, (base_size + style_size) * self.tmp_font_scale * self.tmp_line_height_factor)
 
+    def tmp_pos_target(self, style: TextStyle, margin_width: float) -> float:
+        """Pen position a <pos> tag sets: pixels, em (resolved by the parser) or % of the margin width."""
+        if style.pos_percent is not None:
+            return margin_width * style.pos_percent
+        return style.pos or 0.0
+
+    def tmp_tab_stop(self, font_name: str, style: TextStyle) -> float | None:
+        """TMP tab stop: faceInfo.tabWidth * fontAsset.tabSize * currentElementScale."""
+        asset = self.tmp_font_library.active_asset(font_name)
+        if asset is None or asset.point_size <= 0 or asset.tab_width <= 0:
+            return None
+        return asset.tab_width * asset.tab_size * style.size / asset.point_size * asset.face_scale
+
+    def tmp_style_line_height(self, style: TextStyle, font_name: str) -> float | None:
+        """The line height a <line-height> tag set, or None when the font's own spacing applies."""
+        if style.line_height is not None:
+            return self.tmp_explicit_line_height(style.line_height)
+        if style.line_height_percent is None:
+            return None
+        # TMP: m_lineHeight = faceInfo.lineHeight * N / 100 * currentFontSize / pointSize * faceInfo.scale.
+        asset = self.tmp_font_library.active_asset(font_name)
+        if asset is None or asset.point_size <= 0:
+            return None
+        value = asset.line_height * style.line_height_percent * style.size / asset.point_size * asset.face_scale
+        return self.tmp_explicit_line_height(value)
+
     def tmp_explicit_line_height(self, value: float) -> float:
         if self.tmp_line_mode in {"face", "face-scale", "asset-face", "asset-face-scale"}:
             return max(0.0, value)
@@ -8079,6 +8722,7 @@ class PNGRenderer:
         font_path: Path,
         *,
         source_metrics_only: bool = False,
+        line_characters: list[TMPNativeCharacterInfo] | None = None,
     ) -> float:
         # CalculatePreferredValues measures every visible character as
         # textWidth = |m_xAdvance| + horizontalAdvance * scale, and <mspace> has already moved
@@ -8087,6 +8731,15 @@ class PNGRenderer:
         # cell this is far more than the advance sum: <mspace=5>● is about 1.5 glyph advances wide, so
         # the ContentSizeFitter rect grows and a left-aligned glyph moves left. A line whose last
         # visible character is not monospaced keeps the advance sum.
+        last_visible = next(
+            (info for info in reversed(line_characters or []) if self.tmp_native_visible_character(info.char)),
+            None,
+        )
+        if last_visible is not None and last_visible.style.mspace is None:
+            # textWidth = |m_xAdvance| + horizontalAdvance * currentElementScale of the line's last
+            # visible character: no <scale>, no character spacing, no trailing whitespace, and a
+            # negative <space> or a <pos> moves the pen without being clamped.
+            return max(1.0, abs(last_visible.x_origin) + last_visible.metrics.advance)
         for run, run_x, _run_w in reversed(run_metrics):
             chars = [char for char in run.text if char not in {"\r", "\n"}]
             for index in range(len(chars) - 1, -1, -1):
@@ -8135,6 +8788,67 @@ class PNGRenderer:
         scaled_right = center_x + (right - center_x) * scale_x
         return min(scaled_left, scaled_right), max(scaled_left, scaled_right)
 
+    def tmp_native_quad_padding(
+        self,
+        font_name: str,
+        style: TextStyle,
+        vertex_padding: float,
+        outline_dilate: float,
+        is_sprite: bool,
+    ) -> tuple[float, float, float]:
+        """(x padding, y padding, style padding) of TMP's character quad, in layout pixels.
+
+        GenerateTextMesh: a bold character gets style_padding = boldStyle / 4 * gradientScale *
+        _ScaleRatioA, and when padding + style_padding exceeds gradientScale the padding is clamped
+        to gradientScale - style_padding; x uses padding + style_padding, y the padding alone.
+        Regular characters use normalStyle (0 in every game font asset).
+        """
+
+        if is_sprite or not style.bold:
+            # normalStyle is 0 in every game font asset and the shader padding never exceeds
+            # gradientScale, so a regular character keeps the field padding on every side.
+            return vertex_padding, vertex_padding, 0.0
+        asset = self.tmp_sdf_asset(font_name)
+        element_scale = self.tmp_native_element_scale(font_name, style.size)
+        if asset is None or element_scale <= 0.0:
+            return vertex_padding, vertex_padding, 0.0
+        gradient_scale = asset.gradient_scale
+        ratio_a = self.tmp_shader_ratios(asset, outline_dilate)[0]
+        style_padding = asset.bold_style / 4.0 * gradient_scale * ratio_a
+        padding = vertex_padding / element_scale
+        if style_padding + padding > gradient_scale:
+            padding = gradient_scale - style_padding
+        return (padding + style_padding) * element_scale, padding * element_scale, style_padding * element_scale
+
+    def tmp_native_italic_shear(
+        self,
+        font_name: str,
+        style: TextStyle,
+        metrics: TMPGlyphMetrics,
+        pad_y: float,
+        style_padding: float,
+    ) -> tuple[float, float] | None:
+        """(top, bottom) x shifts of TMP's italic shear, or None when the character is upright.
+
+        shear = m_ItalicAngle * 0.01; topShear = shear * (bearingY + padding + style_padding),
+        bottomShear = shear * (bearingY - height - padding - style_padding), and both are moved
+        back by half their difference.
+        """
+
+        if not style.italic:
+            return None
+        angle = style.italic_angle
+        if angle is None:
+            asset = self.tmp_sdf_asset(font_name)
+            angle = int(asset.italic_style) if asset is not None else 35
+        if angle == 0:
+            return None
+        shear = angle * 0.01
+        top = shear * (metrics.bearing_y + pad_y + style_padding)
+        bottom = shear * (metrics.bearing_y - metrics.height - pad_y - style_padding)
+        adjustment = (top - bottom) / 2.0
+        return top - adjustment, bottom - adjustment
+
     def tmp_native_fx_quad(
         self,
         left: float,
@@ -8143,15 +8857,20 @@ class PNGRenderer:
         bottom: float,
         style: TextStyle,
         scale_x: float,
+        *,
+        shear: tuple[float, float] | None = None,
     ) -> tuple[float, float, float, float, float, float, float, float]:
-        center_x = (left + right) * 0.5
-        center_y = (top + bottom) * 0.5
+        # Italic shear first (top corners by the top shift, bottom corners by the bottom shift),
+        # then m_FXMatrix about positionOffset = (top_right + bottom_left) / 2.
+        top_shift, bottom_shift = shear or (0.0, 0.0)
         points = [
-            (left, bottom),
-            (left, top),
-            (right, top),
-            (right, bottom),
+            (left + bottom_shift, bottom),
+            (left + top_shift, top),
+            (right + top_shift, top),
+            (right + bottom_shift, bottom),
         ]
+        center_x = (points[2][0] + points[0][0]) * 0.5
+        center_y = (top + bottom) * 0.5
         if abs(scale_x - 1.0) >= 1.0e-6:
             points = [(center_x + (x - center_x) * scale_x, y) for x, y in points]
         if abs(style.rotate) >= 1.0e-6:
@@ -9793,15 +10512,21 @@ class PNGRenderer:
         outline_width: int,
         outline_dilate: float,
     ) -> None:
+        layout = self.tmp_aligned_layout(layout, horizontal_align, box_w)
         characters_by_line: dict[int, list[TMPNativeCharacterInfo]] = {}
         for char_info in layout.characters:
             characters_by_line.setdefault(char_info.line_index, []).append(char_info)
 
+        # The sprite sheet is its own TMP sub-mesh, drawn after the font's characters.
+        sprites: list[TMPSpriteQuad] = []
         for line_info in layout.lines:
-            line_x = tmp_line_offset_x(horizontal_align, box_w, line_info.width)
-            x_origin = rect_origin_x + line_x
+            x_origin = rect_origin_x
             baseline_y = rect_origin_y + native_baselines[line_info.index]
             for char_info in characters_by_line.get(line_info.index, []):
+                if char_info.char == TMP_SPRITE_SENTINEL and char_info.style.sprite is not None:
+                    if char_info.visible:
+                        sprites.append(self.tmp_sprite_quad(layout, char_info, x_origin, baseline_y))
+                    continue
                 self.draw_tmp_native_character(
                     target,
                     font_name,
@@ -9813,12 +10538,15 @@ class PNGRenderer:
                     outline_width,
                     outline_dilate,
                 )
+        for sprite in sprites:
+            composite_tmp_sprite_quad(target, sprite)
 
     @staticmethod
     def tmp_native_glyph_position(char_info, x_origin, baseline_y, size):
         """Shared legacy/native placement after shading and optional center rotation."""
-        xs = (char_info.bottom_left_x, char_info.top_left_x, char_info.top_right_x, char_info.bottom_right_x)
-        ys = (char_info.bottom_left_y, char_info.top_left_y, char_info.top_right_y, char_info.bottom_right_y)
+        corners = tmp_field_corners(char_info)
+        xs = tuple(x for x, _ in corners)
+        ys = tuple(y for _, y in corners)
         if char_info.style.rotate:
             from src.sekai.profile.custom_profile.rotation_geometry import expanded_rotation
 
@@ -9913,6 +10641,9 @@ class PNGRenderer:
         if quads is None:
             return False
         for quad in quads:
+            if isinstance(quad, TMPSpriteQuad):
+                composite_tmp_sprite_quad(canvas, quad)
+                continue
             field = np.asarray(quad.field, dtype=np.float32) / 255.0
             canvas.alpha_composite(self._shade_field_with_scalars(field, quad.scalars), (quad.left, quad.top))
         return True
@@ -10047,16 +10778,24 @@ class PNGRenderer:
         )
         if direct_glyphs is None:
             return None
-        quads: list[DirectSdfQuad] = []
+        quads: list[DirectSdfQuad | TMPSpriteQuad] = []
         retained_bytes = 0
-        if direct_glyphs and len(direct_glyphs[0]) == 7:
+
+        def place(x: float, y: float) -> tuple[float, float]:
+            return self.transformed_local_point(object_data, pivot, x, y)
+
+        field_glyphs = [glyph for glyph in direct_glyphs if not isinstance(glyph, TMPSpriteQuad)]
+        if field_glyphs and (defer_static_atlas or defer_dynamic_font):
             retained_bytes = sum(
                 field.field_size[0] * field.field_size[1]
                 if isinstance(field, (TMPStaticAtlasField, TMPDynamicFontField))
                 else field.width * field.height
-                for field, *_ in direct_glyphs
+                for field, *_ in field_glyphs
             )
             for glyph in direct_glyphs:
+                if isinstance(glyph, TMPSpriteQuad):
+                    quads.append(glyph.mapped(place))
+                    continue
                 quad, retained_bytes = self.prepare_direct_sdf_quad(
                     glyph,
                     pivot,
@@ -10068,7 +10807,11 @@ class PNGRenderer:
                 if quad is not None:
                     quads.append(quad)
             return quads
-        for field_img, glyph_asset, style, local_left, local_top in direct_glyphs:
+        for glyph in direct_glyphs:
+            if isinstance(glyph, TMPSpriteQuad):
+                quads.append(glyph.mapped(place))
+                continue
+            field_img, glyph_asset, style, local_left, local_top, *geometry = glyph
             warped = self.warp_tmp_sdf_field_direct(
                 field_img,
                 local_left,
@@ -10076,14 +10819,46 @@ class PNGRenderer:
                 pivot,
                 object_data,
                 max_output_pixels=None if max_field_bytes is None else max_field_bytes - retained_bytes,
+                geometry_size=geometry[0] if geometry else None,
+                geometry_corners=geometry[1] if geometry else None,
             )
             if warped is None:
                 continue
             warped_field, left, top = warped
             retained_bytes += warped_field.width * warped_field.height
-            scalars = self.tmp_sdf_shading_scalars(glyph_asset, style, outline_color, outline_dilate, None)
+            scalars = self.tmp_sdf_shading_scalars(
+                glyph_asset,
+                style,
+                outline_color,
+                outline_dilate,
+                self.tmp_direct_sdf_scale(glyph_asset, style, object_data),
+            )
             quads.append(DirectSdfQuad(field=warped_field, left=left, top=top, scalars=scalars))
         return quads
+
+    def tmp_sprite_quad(
+        self,
+        layout: TMPNativeTextLayout,
+        char_info: TMPNativeCharacterInfo,
+        x_origin: float,
+        baseline_y: float,
+    ) -> TMPSpriteQuad:
+        """The text-layer-local quad of a sprite character (y down), with TMP's sprite vertex colour."""
+
+        style = char_info.style
+        sprite = style.sprite
+        assert sprite is not None
+        first_line = layout.lines[0].styled_line if layout.lines else None
+        component_style = (first_line.start_style or first_line.style) if first_line is not None else style
+        font_alpha = max(0, min(255, round(component_style.alpha * 255)))
+        vertex = hex_to_rgba(style.color, style.alpha)
+        return TMPSpriteQuad(
+            source_rect=tmp_sprite_uv_rect(sprite.glyph),
+            top_left=(x_origin + char_info.top_left_x, baseline_y - char_info.top_left_y),
+            top_right=(x_origin + char_info.top_right_x, baseline_y - char_info.top_right_y),
+            bottom_left=(x_origin + char_info.bottom_left_x, baseline_y - char_info.bottom_left_y),
+            color=tmp_sprite_vertex_color(sprite, vertex, font_alpha),
+        )
 
     def prepare_tmp_direct_sdf_glyphs(
         self,
@@ -10105,17 +10880,20 @@ class PNGRenderer:
         defer_dynamic_font: bool = False,
     ) -> list[tuple[GrayField | FloatField, TMPFontAsset | None, TextStyle, float, float]] | None:
         retained_field_bytes = 0
+        layout = self.tmp_aligned_layout(layout, horizontal_align, box_w)
         characters_by_line: dict[int, list[TMPNativeCharacterInfo]] = {}
         for char_info in layout.characters:
             characters_by_line.setdefault(char_info.line_index, []).append(char_info)
 
         direct_glyphs: list[tuple[GrayField | FloatField, TMPFontAsset | None, TextStyle, float, float]] = []
         for line_info in layout.lines:
-            line_x = tmp_line_offset_x(horizontal_align, box_w, line_info.width)
-            x_origin = rect_origin_x + line_x
+            x_origin = rect_origin_x
             baseline_y = rect_origin_y + native_baselines[line_info.index]
             for char_info in characters_by_line.get(line_info.index, []):
                 if not char_info.visible:
+                    continue
+                if char_info.char == TMP_SPRITE_SENTINEL and char_info.style.sprite is not None:
+                    direct_glyphs.append(self.tmp_sprite_quad(layout, char_info, x_origin, baseline_y))
                     continue
                 if defer_static_atlas or defer_dynamic_font:
                     prepared = self.prepare_tmp_direct_sdf_glyph(
@@ -10138,8 +10916,9 @@ class PNGRenderer:
                     direct_glyphs.append(glyph)
                     continue
                 style = char_info.style
-                if style.rotate and not allow_rotation:
-                    return None
+                # Without the legacy rotated-layer handling, a <rotate> glyph is mapped through its
+                # TMP corners like an italic one (an atlas field only).
+                rotate_by_corners = bool(style.rotate) and not allow_rotation
                 run = TextRun(char_info.char, style)
                 if self.use_em_block(run):
                     return None
@@ -10157,6 +10936,8 @@ class PNGRenderer:
                     outline_dilate,
                     char_info,
                 )
+                if character_field is None and rotate_by_corners:
+                    return None
                 if character_field is None:
                     if allow_fallback:
                         # The legacy mesh painter falls back at the pen baseline,
@@ -10186,11 +10967,305 @@ class PNGRenderer:
                 quad_w, quad_h = self.tmp_native_unrotated_quad_size(char_info)
                 if field_img.size != (quad_w, quad_h):
                     field_img = field_img.resize_bicubic((quad_w, quad_h))
+                if rotate_by_corners and not isinstance(field_img, GrayField):
+                    return None
+                if (getattr(char_info, "sheared", False) or rotate_by_corners) and isinstance(field_img, GrayField):
+                    # An italic quad is a parallelogram: the field is mapped through its corners
+                    # (which also carry any rotation and mirror), as the deferred atlas path does.
+                    corners = self.tmp_direct_sdf_geometry_corners(char_info, x_origin, baseline_y)
+                    local_left = min(x for x, _ in corners)
+                    local_top = min(y for _, y in corners)
+                    direct_glyphs.append(
+                        (field_img, glyph_asset, style, local_left, local_top, field_img.size, corners)
+                    )
+                    continue
                 if self.tmp_native_vertex_scale_x(style) < 0.0:
                     field_img = self.tmp_mirror_field_x(field_img)
                 local_left, local_top = self.tmp_native_glyph_position(char_info, x_origin, baseline_y, field_img.size)
                 direct_glyphs.append((field_img, glyph_asset, style, local_left, local_top))
-        return direct_glyphs
+        decorations = self.tmp_decoration_glyphs(
+            font_name,
+            font_path,
+            layout,
+            native_baselines,
+            horizontal_align,
+            box_w,
+            rect_origin_x,
+            rect_origin_y,
+            outline_dilate,
+        )
+        if decorations:
+            if defer_static_atlas or defer_dynamic_font:
+                decorations = [(*glyph, glyph[0].size, None) for glyph in decorations]
+            for field, *_ in decorations:
+                retained_field_bytes += len(field.pixels)
+            if max_field_bytes is not None and retained_field_bytes > max_field_bytes:
+                raise RenderContentTooLargeError("TMP glyph fields exceed remaining native scene memory")
+        # TMP draws the primary font's mesh (its characters, then the decoration quads appended to
+        # it), then one sub-mesh per further material -- fallback fonts and the sprite sheet -- in
+        # the order the text first uses them (m_materialReferences, TMP_SubMeshUI children).
+        primary = self.tmp_sdf_asset(font_name)
+        groups: dict[str, list[Any]] = {}
+        for glyph in direct_glyphs:
+            if isinstance(glyph, TMPSpriteQuad):
+                key = "\x02sprite"
+            else:
+                asset = glyph[1]
+                key = "" if asset is None or primary is None or asset.name == primary.name else asset.name
+            groups.setdefault(key, []).append(glyph)
+        ordered = groups.pop("", [])
+        ordered.extend(decorations or [])
+        for group in groups.values():
+            ordered.extend(group)
+        return ordered
+
+    def tmp_text_decorations(
+        self,
+        font_name: str,
+        layout: TMPNativeTextLayout,
+    ) -> list[LineDecoration | HighlightDecoration]:
+        """TMP's Phase II underline / strikethrough / highlight pass over a native layout."""
+
+        chars = layout.characters
+        if not any(info.style.underline or info.style.strike or info.style.mark_color is not None for info in chars):
+            return []
+        primary = self.tmp_sdf_asset(font_name)
+        if primary is None:
+            return []
+        first_line = layout.lines[0].styled_line if layout.lines else None
+        component_style = (first_line.start_style or first_line.style) if first_line is not None else chars[0].style
+        base_alpha = max(0, min(255, round(component_style.alpha * 255)))
+        decoration_chars: list[DecorationCharacter] = []
+        line_last: dict[int, int] = {}
+        line_last_visible: dict[int, int] = {}
+        for index, info in enumerate(chars):
+            style = info.style
+            source = self.tmp_dynamic_glyph_source(font_name, info.char) if not info.char.isspace() else None
+            asset = source[0] if source is not None else primary
+            text_rgba = hex_to_rgba(style.color, style.alpha)
+            highlight = None
+            if style.mark_color is not None:
+                highlight = (_rgba8(style.mark_color), style.mark_padding or (0.0, 0.0, 0.0, 0.0))
+            decoration_chars.append(
+                DecorationCharacter(
+                    char=info.char,
+                    line=info.line_index,
+                    underline=style.underline,
+                    underline_color=_rgba8(style.underline_color) if style.underline_color else text_rgba,
+                    strike=style.strike,
+                    strike_color=_rgba8(style.strike_color) if style.strike_color else text_rgba,
+                    highlight=highlight,
+                    scale=self.tmp_native_element_scale(font_name, style.size),
+                    point_size=style.size,
+                    left=info.bottom_left_x,
+                    right=info.top_right_x,
+                    baseline=info.baseline,
+                    ascender=info.ascender,
+                    descender=info.descender,
+                    font_key=asset.name,
+                    strikethrough_offset=asset.strikethrough_offset,
+                )
+            )
+            line_last[info.line_index] = index
+            if info.visible:
+                line_last_visible[info.line_index] = index
+        for line in line_last:
+            line_last_visible.setdefault(line, -1)
+        decorations = tmp_decorations(
+            decoration_chars,
+            [info.visible for info in chars],
+            line_last,
+            line_last_visible,
+            primary.underline_offset,
+        )
+        # Vertex colours: alpha is the lower of the component colour and the tag colour.
+        return [
+            replace(decoration, color=(*decoration.color[:3], min(base_alpha, decoration.color[3])))
+            for decoration in decorations
+        ]
+
+    def tmp_underline_glyph_field(self, font_name: str, font_path: Path, style: TextStyle):
+        """The primary asset's '_' SDF as TMP samples it from the atlas.
+
+        Returns (field, rect_x, rect_bottom, rect_w, rect_h, metrics_w, k, asset): ``field`` is a
+        float32 array (rows top-down, values 0..1); the glyph rect starts at column ``rect_x`` and
+        its bottom edge is row ``rect_bottom``; rect / metrics sizes are in atlas units and ``k``
+        is field pixels per atlas unit.
+        """
+        import numpy as np
+
+        primary = self.tmp_sdf_asset(font_name)
+        if primary is None:
+            return None
+        element_scale = self.tmp_native_element_scale(font_name, style.size)
+        metrics = self.tmp_native_glyph_metrics(font_name, font_path, "_", style)
+        metrics_w = metrics.width / element_scale if element_scale > 0 else 0.0
+        static = self.tmp_static_sdf_asset(font_name, TextRun("_", style))
+        if static is not None and static.atlas_paths:
+            glyph = static.glyphs.get(ord("_"))
+            if glyph is None or glyph.rect_w <= 0 or glyph.rect_h <= 0:
+                return None
+            atlas = np.asarray(
+                self.tmp_atlas_alpha(static.atlas_paths[min(glyph.atlas_index, len(static.atlas_paths) - 1)]),
+                dtype=np.float32,
+            )
+            margin = math.ceil(self.tmp_shader_padding(static, 0.0, enable_extra_padding=True)) + 2
+            height, width = atlas.shape
+            top = height - (glyph.rect_y + glyph.rect_h) - margin
+            left = glyph.rect_x - margin
+            field = np.zeros((glyph.rect_h + 2 * margin, glyph.rect_w + 2 * margin), dtype=np.float32)
+            src = atlas[
+                max(0, top) : min(height, top + field.shape[0]), max(0, left) : min(width, left + field.shape[1])
+            ]
+            field[max(0, -top) : max(0, -top) + src.shape[0], max(0, -left) : max(0, -left) + src.shape[1]] = src
+            if metrics_w <= 0:
+                metrics_w = glyph.width
+            return (
+                field / 255.0,
+                float(margin),
+                float(margin + glyph.rect_h),
+                float(glyph.rect_w),
+                float(glyph.rect_h),
+                metrics_w,
+                1.0,
+                static,
+            )
+        dynamic = self.tmp_dynamic_glyph_sdf(font_name, font_path, "_", style)
+        if dynamic is None:
+            return None
+        cached, asset = dynamic
+        k = cached.sample_size / max(1.0, asset.point_size)
+        bw = cached.bbox[2] - cached.bbox[0]
+        bh = cached.bbox[3] - cached.bbox[1]
+        if bw <= 0 or bh <= 0:
+            return None
+        field = np.asarray(cached.field, dtype=np.float32) / 255.0
+        if metrics_w <= 0:
+            metrics_w = bw / k
+        return field, float(cached.pad), float(cached.pad + bh), bw / k, bh / k, metrics_w, k, asset
+
+    @staticmethod
+    def _sample_field_bilinear(field, cols, rows):
+        """Bilinear sampling with zero outside the field (an empty atlas around the glyph)."""
+        import numpy as np
+
+        height, width = field.shape
+        padded = np.zeros((height + 2, width + 2), dtype=np.float32)
+        padded[1:-1, 1:-1] = field
+        x = np.clip(cols + 1.0, 0.0, width + 1.0)
+        y = np.clip(rows + 1.0, 0.0, height + 1.0)
+        x0 = np.clip(np.floor(x).astype(np.int64), 0, width)
+        y0 = np.clip(np.floor(y).astype(np.int64), 0, height)
+        fx = x - x0
+        fy = y - y0
+        top = padded[y0, x0] * (1.0 - fx) + padded[y0, x0 + 1] * fx
+        bottom = padded[y0 + 1, x0] * (1.0 - fx) + padded[y0 + 1, x0 + 1] * fx
+        return top * (1.0 - fy) + bottom * fy
+
+    def tmp_decoration_glyphs(
+        self,
+        font_name: str,
+        font_path: Path,
+        layout: TMPNativeTextLayout,
+        native_baselines: list[float],
+        horizontal_align: str,
+        box_w: float,
+        rect_origin_x: float,
+        rect_origin_y: float,
+        outline_dilate: float,
+    ) -> list[tuple[FloatField, TMPFontAsset | None, TextStyle, float, float]]:
+        """Fields for TMP's DrawUnderlineMesh (three slices of '_') and DrawTextHighlight quads."""
+        import numpy as np
+
+        # TMP draws underlines and highlights from the character positions after justification.
+        layout = self.tmp_aligned_layout(layout, horizontal_align, box_w)
+        decorations = self.tmp_text_decorations(font_name, layout)
+        if not decorations:
+            return []
+        primary = self.tmp_sdf_asset(font_name)
+        padding = self.tmp_shader_padding(primary, outline_dilate, enable_extra_padding=True)
+        thickness = primary.underline_thickness
+        characters = layout.characters
+        base_style = characters[0].style
+        glyphs: list[tuple[FloatField, TMPFontAsset | None, TextStyle, float, float]] = []
+        for decoration in decorations:
+            line_info = layout.lines[decoration.line]
+            x_origin = rect_origin_x
+            baseline_y = rect_origin_y + native_baselines[decoration.line]
+            if isinstance(decoration, HighlightDecoration):
+                width = decoration.x1 - decoration.x0
+                height = decoration.y1 - decoration.y0
+                if width <= 0.0 or height <= 0.0:
+                    continue
+                source = self.tmp_underline_glyph_field(font_name, font_path, base_style)
+                if source is None:
+                    continue
+                field, rect_x, rect_bottom, rect_w, rect_h, _, k, asset = source
+                value = float(
+                    self._sample_field_bilinear(
+                        field,
+                        np.array([rect_x + rect_w * k / 2 - 0.5]),
+                        np.array([rect_bottom - rect_h * k / 2 - 0.5]),
+                    )[0]
+                )
+                size = (max(1, round(width)), max(1, round(height)))
+                samples = np.full((size[1], size[0]), value, dtype=np.float32)
+                style = replace(
+                    base_style,
+                    color="#{:02x}{:02x}{:02x}".format(*decoration.color[:3]),
+                    alpha=decoration.color[3] / 255.0,
+                    bold=False,
+                    rotate=0.0,
+                    scale_x=1.0,
+                )
+                left = x_origin + decoration.x0
+                top = baseline_y - (decoration.y1 - line_info.baseline)
+                glyphs.append((FloatField.from_array(samples), asset, style, left, top))
+                continue
+            # The bar is shaded at the SDF scale of the largest character it covers (xScaleMax).
+            scale_char = min(
+                (info for info in characters if info.line_index == decoration.line),
+                key=lambda info: abs(self.tmp_native_element_scale(font_name, info.style.size) - decoration.max_scale),
+            )
+            style = replace(
+                scale_char.style,
+                color="#{:02x}{:02x}{:02x}".format(*decoration.color[:3]),
+                alpha=decoration.color[3] / 255.0,
+                bold=False,
+                rotate=0.0,
+                scale_x=1.0,
+            )
+            source = self.tmp_underline_glyph_field(font_name, font_path, style)
+            if source is None:
+                continue
+            field, rect_x, rect_bottom, rect_w, rect_h, metrics_w, k, asset = source
+            max_scale = decoration.max_scale
+            width = decoration.end_x - decoration.start_x
+            height = (thickness + 2.0 * padding) * max_scale
+            if width <= 0.0 or height <= 0.0:
+                continue
+            segment = metrics_w / 2.0 * max_scale
+            if width < metrics_w * max_scale:
+                segment = width / 2.0
+            start_pad = padding * decoration.start_scale / max_scale
+            end_pad = padding * decoration.end_scale / max_scale
+            size = (max(1, round(width)), max(1, round(height)))
+            xs = (np.arange(size[0], dtype=np.float32) + 0.5) * (width / size[0])
+            u = np.full(size[0], -start_pad + rect_w / 2.0, dtype=np.float32)
+            if segment > 0.0:
+                left_part = xs <= segment
+                right_part = xs >= width - segment
+                u[left_part] = -start_pad + xs[left_part] / segment * (rect_w / 2.0)
+                u[right_part] = end_pad + rect_w / 2.0 + (xs[right_part] - (width - segment)) / segment * (rect_w / 2.0)
+            ys_up = height - (np.arange(size[1], dtype=np.float32) + 0.5) * (height / size[1])
+            v = -padding + ys_up / height * (rect_h + 2.0 * padding)
+            cols = rect_x + u * k - 0.5
+            rows = rect_bottom - v * k - 0.5
+            samples = self._sample_field_bilinear(field, cols[None, :], rows[:, None])
+            left = x_origin + decoration.start_x
+            top = baseline_y - (decoration.y + padding * max_scale - line_info.baseline)
+            glyphs.append((FloatField.from_array(samples.astype(np.float32)), asset, style, left, top))
+        return glyphs
 
     def transformed_local_point(
         self,
@@ -10210,6 +11285,38 @@ class PNGRenderer:
         dx = (local_x - pivot[0]) * sx
         dy = (local_y - pivot[1]) * sy
         return x + dx * cos_t - dy * sin_t, y + dx * sin_t + dy * cos_t
+
+    def tmp_direct_shading_magnification(self, object_data: dict[str, Any]) -> float:
+        """Output pixels per layout pixel along y for a field warped through the object transform."""
+
+        scale = object_data.get("scale", {}) or {}
+        try:
+            sy = float(scale.get("y") or (scale.get("x") or 1.0))
+        except (TypeError, ValueError):
+            sy = 1.0
+        magnification = abs(sy * self.position_scale_y)
+        return magnification if math.isfinite(magnification) and magnification > 0.0 else 1.0
+
+    def tmp_direct_sdf_scale(
+        self,
+        glyph_asset: TMPFontAsset | None,
+        style: TextStyle,
+        object_data: dict[str, Any],
+    ) -> float:
+        """The SDF shader's screen-space scale for a field shaded at output resolution.
+
+        TMP_SDF-Mobile: scale = rsqrt(dot(pixelSize, pixelSize)) * texcoord1.y * _GradientScale *
+        (_Sharpness + 1). For the orthographic UI camera that is sqrt(2) * (output pixels per atlas
+        texel) * _GradientScale * (_Sharpness + 1); the returned value replaces texcoord1.y, so it
+        is sqrt(2) * currentElementScale * (output pixels per layout pixel). The antialiasing ramp
+        then stays about 1.4 output pixels wide at every size and object scale, as in game.
+        """
+
+        if glyph_asset is not None and glyph_asset.point_size > 0:
+            element_scale = style.size / glyph_asset.point_size * glyph_asset.face_scale
+        else:
+            element_scale = style.size * self.tmp_font_scale / TMP_FACE_POINT_SIZE
+        return math.sqrt(2.0) * abs(element_scale) * self.tmp_direct_shading_magnification(object_data)
 
     def warp_tmp_sdf_field_direct(
         self,
@@ -10244,6 +11351,13 @@ class PNGRenderer:
             else self.max_layer_pixels,
             label="decorative TMP warped field",
         )
+        if isinstance(field_img, FloatField):
+            # Decoration quads (underline / strikethrough / highlight) arrive as float samples of
+            # the 8-bit atlas; the native affine sampler works on gray8.
+            import numpy as np
+
+            samples = np.clip(np.rint(np.asarray(field_img, dtype=np.float32) * 255.0), 0, 255).astype(np.uint8)
+            field_img = GrayField(field_img.width, field_img.height, samples.tobytes())
         transformed = field_img.transform_bicubic(plan.size, plan.affine)
         return transformed, plan.left, plan.top
 
@@ -10578,6 +11692,31 @@ class PNGRenderer:
             return FloatField.from_array(mirrored)
         return GrayField(field.width, field.height, mirrored.tobytes())
 
+    @staticmethod
+    def tmp_warp_field_to_corners(
+        field: GrayField,
+        corners: tuple[tuple[float, float], ...],
+    ) -> tuple[GrayField, int, int] | None:
+        """Bicubic-map ``field`` onto the parallelogram TL, TR, BR, BL (pixels, y down)."""
+
+        (x0, y0), (x1, y1), _, (x3, y3) = corners
+        src_w, src_h = field.size
+        m00, m10 = (x1 - x0) / src_w, (y1 - y0) / src_w
+        m01, m11 = (x3 - x0) / src_h, (y3 - y0) / src_h
+        det = m00 * m11 - m01 * m10
+        if abs(det) < 1.0e-9:
+            return None
+        pad = 2
+        left = math.floor(min(x for x, _ in corners)) - pad
+        top = math.floor(min(y for _, y in corners)) - pad
+        right = math.ceil(max(x for x, _ in corners)) + pad
+        bottom = math.ceil(max(y for _, y in corners)) + pad
+        inv00, inv01, inv10, inv11 = m11 / det, -m01 / det, -m10 / det, m00 / det
+        c = inv00 * (left - x0) + inv01 * (top - y0)
+        f = inv10 * (left - x0) + inv11 * (top - y0)
+        size = (max(1, right - left), max(1, bottom - top))
+        return field.transform_bicubic(size, (inv00, inv01, c, inv10, inv11, f)), left, top
+
     def tmp_direct_sdf_geometry_corners(
         self,
         char_info: TMPNativeCharacterInfo,
@@ -10587,14 +11726,10 @@ class PNGRenderer:
         # A negative <scale> mirrors TMP's quad about its centre (the UVs stay on their corners), so
         # the glyph has to be mapped through the corners; the axis-aligned box would drop the mirror.
         mirrored = self.tmp_native_vertex_scale_x(char_info.style) < 0.0
-        if abs(char_info.style.rotate) < 1.0e-6 and not mirrored:
+        sheared = getattr(char_info, "sheared", False)
+        if abs(char_info.style.rotate) < 1.0e-6 and not mirrored and not sheared:
             return None
-        return (
-            (x_origin + char_info.top_left_x, baseline_y - char_info.top_left_y),
-            (x_origin + char_info.top_right_x, baseline_y - char_info.top_right_y),
-            (x_origin + char_info.bottom_right_x, baseline_y - char_info.bottom_right_y),
-            (x_origin + char_info.bottom_left_x, baseline_y - char_info.bottom_left_y),
-        )
+        return tuple((x_origin + x, baseline_y - y) for x, y in tmp_field_corners(char_info))
 
     def prepare_tmp_direct_sdf_glyph(
         self,
@@ -10710,7 +11845,13 @@ class PNGRenderer:
             plan.size[0] * plan.size[1],
             label=_TMP_TEXT_LABEL,
         )
-        scalars = self.tmp_sdf_shading_scalars(glyph_asset, style, outline_color, outline_dilate, None)
+        scalars = self.tmp_sdf_shading_scalars(
+            glyph_asset,
+            style,
+            outline_color,
+            outline_dilate,
+            self.tmp_direct_sdf_scale(glyph_asset, style, object_data),
+        )
         if isinstance(field, TMPDynamicFontField):
             return (
                 DirectSdfFontQuad(
@@ -10796,7 +11937,13 @@ class PNGRenderer:
             warped_field.width * warped_field.height,
             label=_TMP_TEXT_LABEL,
         )
-        scalars = self.tmp_sdf_shading_scalars(glyph_asset, style, outline_color, outline_dilate, None)
+        scalars = self.tmp_sdf_shading_scalars(
+            glyph_asset,
+            style,
+            outline_color,
+            outline_dilate,
+            self.tmp_direct_sdf_scale(glyph_asset, style, object_data),
+        )
         return DirectSdfQuad(field=warped_field, left=left, top=top, scalars=scalars), retained_field_bytes
 
     def render_tmp_text_direct(
@@ -10811,6 +11958,9 @@ class PNGRenderer:
         if quads is None:
             return False
         for quad in quads:
+            if isinstance(quad, TMPSpriteQuad):
+                composite_tmp_sprite_quad(canvas, quad)
+                continue
             field = np.asarray(quad.field, dtype=np.float32) / 255.0
             canvas.alpha_composite(self._shade_field_with_scalars(field, quad.scalars), (quad.left, quad.top))
         return True
@@ -11941,6 +13091,8 @@ class PNGRenderer:
         *,
         source_metrics_only: bool = False,
     ) -> TMPRunVisualMetrics:
+        if is_tmp_pen_run(run):
+            return TMPRunVisualMetrics(0.0, 0.0, 0.0, 0.0, 0.0)
         if self.use_em_block(run):
             source_metrics = self.tmp_source_block_metrics(font_name, run, scaled_size)
             raw_advance = source_metrics.advance if source_metrics is not None else scaled_size
@@ -12008,7 +13160,8 @@ class PNGRenderer:
         state: _TMPNativeLayoutState,
         config: _TMPNativeLayoutConfig,
     ) -> None:
-        if line.style.line_height is None:
+        explicit_line_height = self.tmp_style_line_height(line.style, config.font_name)
+        if explicit_line_height is None:
             line_break_ascender = (
                 line_state.line_break_adjusted_ascender
                 if line_state.line_break_adjusted_ascender is not None
@@ -12025,8 +13178,7 @@ class PNGRenderer:
             state.is_driven_line_spacing = False
             return
         state.line_offset += (
-            self.tmp_explicit_line_height(line.style.line_height)
-            + (config.line_spacing + config.paragraph_spacing) * config.current_em_scale
+            explicit_line_height + (config.line_spacing + config.paragraph_spacing) * config.current_em_scale
         )
         state.is_driven_line_spacing = True
 
@@ -12220,8 +13372,9 @@ class PNGRenderer:
         outline_width: int,
         outline_dilate: float,
     ) -> None:
+        start_offsets = self.tmp_line_start_offsets(mesh_text_layout, horizontal_align, box_w)
         for line_index, line_info in enumerate(mesh_text_layout.lines):
-            line_x = tmp_line_offset_x(horizontal_align, box_w, line_info.width)
+            line_x = start_offsets.get(line_info.index, 0.0)
             for run, x, _ in line_info.run_metrics:
                 draw_x = rect_origin_x + line_x + x
                 if native_baselines is not None:
@@ -12511,6 +13664,13 @@ class PNGRenderer:
         anchor_x, anchor_y = self.unity_point(object_data.get("position", {}))
         pivot_x = width / 2.0
         pivot_y = height / 2.0
+        # prepare_transformed_layer flips a negative-scale layer about its centre before
+        # rotating it, so the visible local pixels are mirrored too.
+        scale = object_data.get("scale", {})
+        raw_sx = float(scale.get("x") or 1.0)
+        raw_sy = float(scale.get("y") or scale.get("x") or 1.0)
+        mirror_x = -1.0 if raw_sx < 0 else 1.0
+        mirror_y = -1.0 if raw_sy < 0 else 1.0
 
         local_corners: list[tuple[float, float]] = []
         for canvas_x, canvas_y in (
@@ -12523,8 +13683,8 @@ class PNGRenderer:
             dy = canvas_y - anchor_y
             local_corners.append(
                 (
-                    pivot_x + (cos_t * dx + sin_t * dy) / post_sx,
-                    pivot_y + (-sin_t * dx + cos_t * dy) / post_sy,
+                    pivot_x + mirror_x * (cos_t * dx + sin_t * dy) / post_sx,
+                    pivot_y + mirror_y * (-sin_t * dx + cos_t * dy) / post_sy,
                 )
             )
 
@@ -12542,10 +13702,10 @@ class PNGRenderer:
         return (left, top, right, bottom)
 
     @staticmethod
-    def _honor_mission_row_progress(row: Any, honor_id: int) -> int | None:
-        if not isinstance(row, dict) or _int_first(row.get("honorId", row.get("id", 0))) != honor_id:
+    def _honor_mission_row_progress(row: Any, mission_type: str) -> int | None:
+        if not isinstance(row, dict) or str(row.get("honorMissionType", "") or "") != mission_type:
             return None
-        return _int_first(row.get("missionProgress", row.get("progress", 0)))
+        return _int_first(row.get("progress", row.get("missionProgress", 0)))
 
     @classmethod
     def _bonds_honor_row_level(cls, row: Any, bonds_honor_id: int) -> int | None:
@@ -12894,6 +14054,34 @@ def is_tmp_em_block(run: TextRun) -> bool:
     return is_tmp_block_char(run) and run.style.size >= 300
 
 
+def resolve_tmp_pos_percent(lines: list[StyledLine], margin_width: float) -> list[StyledLine]:
+    """Turn <pos=N%> into pixels of the layout's margin width (TMP: m_marginWidth * N / 100)."""
+    if not any(
+        run.text == TMP_POS_SENTINEL and run.style.pos_percent is not None for line in lines for run in line.runs
+    ):
+        return lines
+    resolved: list[StyledLine] = []
+    for line in lines:
+        runs = [
+            TextRun(run.text, replace(run.style, pos=margin_width * run.style.pos_percent, pos_percent=None))
+            if run.text == TMP_POS_SENTINEL and run.style.pos_percent is not None
+            else run
+            for run in line.runs
+        ]
+        resolved.append(replace(line, runs=runs))
+    return resolved
+
+
+# TMP_FontAsset.AddSynthesizedCharacters gives these an empty zero-width glyph when the font has
+# none (no JP font asset maps U+200B), so they take no room instead of falling back to a box.
+TMP_SYNTHESIZED_ZERO_WIDTH = frozenset({"\u061c", "\u200b", "\u200e", "\u200f", "\u2060"})
+
+
+def is_tmp_pen_run(run: TextRun) -> bool:
+    """A run made only of <space> / <pos> tags (see svg.TMP_SPACE_SENTINEL, svg.TMP_POS_SENTINEL)."""
+    return bool(run.text) and all(char in TMP_PEN_SENTINELS for char in run.text)
+
+
 def is_tmp_block_char(run: TextRun) -> bool:
     return run.text in TMP_EM_BLOCK_CHARS
 
@@ -12901,16 +14089,17 @@ def is_tmp_block_char(run: TextRun) -> bool:
 def split_runs_by_line_with_style(
     tokens: list[TextBreak | TextRun | TextStyleMarker], base_style: TextStyle
 ) -> list[StyledLine]:
-    lines = [StyledLine([], base_style)]
+    lines = [StyledLine([], base_style, start_style=base_style)]
     current_style = base_style
 
-    def add_break(style: TextStyle) -> None:
+    def add_break(style: TextStyle, char: str = "\n") -> None:
         lines[-1].trailing_newline_count += 1
-        lines.append(StyledLine([], style))
+        lines[-1].break_char = char
+        lines.append(StyledLine([], style, start_style=style))
 
     for token in tokens:
         if isinstance(token, TextBreak):
-            add_break(current_style)
+            add_break(current_style, token.char)
             continue
         if isinstance(token, TextStyleMarker):
             current_style = token.style
@@ -13545,6 +14734,18 @@ def _int_first(*values: Any, default: int = 0) -> int:
     return int(_first_truthy(*values, default=default))
 
 
+def _float_or(value: Any, default: float) -> float:
+    """``value`` as a float, ``default`` only when it is missing (a real 0 stays 0)."""
+
+    if value is None:
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
 def _float_first(*values: Any, default: float = 0.0) -> float:
     return float(_first_truthy(*values, default=default))
 
@@ -13605,6 +14806,120 @@ class DirectSdfFontQuad:
     left: int
     top: int
     scalars: TMPSdfShadingScalars
+
+
+def tmp_field_corners(char_info) -> tuple[tuple[float, float], ...]:
+    """TL, TR, BR, BL (y up, character-local) of the glyph field rect mapped through TMP's quad.
+
+    The glyph field covers the glyph rect padded by ``vertex_padding`` on every side. TMP's quad may
+    be padded differently (bold clamp), so its parallelogram is extended linearly to the field
+    rect: the same affine map from glyph space, which keeps the shear / rotation / mirror exact.
+    """
+
+    tl = (char_info.top_left_x, char_info.top_left_y)
+    tr = (char_info.top_right_x, char_info.top_right_y)
+    bl = (char_info.bottom_left_x, char_info.bottom_left_y)
+    br = (char_info.bottom_right_x, char_info.bottom_right_y)
+    pad_x = getattr(char_info, "quad_pad_x", None)
+    pad_y = getattr(char_info, "quad_pad_y", None)
+    if pad_x is None and pad_y is None:
+        return tl, tr, br, bl
+    pad = char_info.vertex_padding
+    pad_x = pad if pad_x is None else pad_x
+    pad_y = pad if pad_y is None else pad_y
+    raw_w = char_info.raw_right_x - char_info.raw_left_x
+    raw_h = char_info.raw_top_y - char_info.raw_bottom_y
+    quad_w = raw_w + 2.0 * pad_x
+    quad_h = raw_h + 2.0 * pad_y
+    if quad_w <= 0.0 or quad_h <= 0.0:
+        return tl, tr, br, bl
+    ex = ((tr[0] - tl[0]) / quad_w, (tr[1] - tl[1]) / quad_w)
+    ey = ((bl[0] - tl[0]) / quad_h, (bl[1] - tl[1]) / quad_h)
+    grow_x, grow_y = pad - pad_x, pad - pad_y
+    field_tl = (tl[0] - ex[0] * grow_x - ey[0] * grow_y, tl[1] - ex[1] * grow_x - ey[1] * grow_y)
+    width, height = raw_w + 2.0 * pad, raw_h + 2.0 * pad
+    field_tr = (field_tl[0] + ex[0] * width, field_tl[1] + ex[1] * width)
+    field_bl = (field_tl[0] + ey[0] * height, field_tl[1] + ey[1] * height)
+    field_br = (field_tr[0] + field_bl[0] - field_tl[0], field_tr[1] + field_bl[1] - field_tl[1])
+    return field_tl, field_tr, field_br, field_bl
+
+
+def composite_tmp_sprite_quad(canvas: Image.Image, quad: TMPSpriteQuad) -> None:
+    """Pillow reference for a sprite quad: bilinear sheet sampling times the vertex colour."""
+
+    from src.sekai.profile.custom_profile.pillow_runtime import Image as PILImage
+    from src.sekai.profile.custom_profile.tmp_sprites import TMP_SPRITE_SHEET_SIZE, tmp_sprite_sheet_rgba
+
+    sheet = PILImage.frombytes("RGBA", TMP_SPRITE_SHEET_SIZE, tmp_sprite_sheet_rgba()).crop(quad.source_rect)
+    if quad.color != (255, 255, 255, 255):
+        from src.sekai.profile.custom_profile.pillow_runtime import ImageChops
+
+        sheet = ImageChops.multiply(sheet, PILImage.new("RGBA", sheet.size, quad.color))
+    a, b, c, d, e, f = quad.affine()
+    det = a * e - b * d
+    if abs(det) < 1.0e-9:
+        return
+    x0, y0, x1, y1 = quad.bounds()
+    left, top = max(0, math.floor(x0)), max(0, math.floor(y0))
+    right, bottom = min(canvas.width, math.ceil(x1)), min(canvas.height, math.ceil(y1))
+    if left >= right or top >= bottom:
+        return
+    inv = (e / det, -b / det, 0.0, -d / det, a / det, 0.0)
+    ox, oy = left - c, top - f
+    inverse = (inv[0], inv[1], inv[0] * ox + inv[1] * oy, inv[3], inv[4], inv[3] * ox + inv[4] * oy)
+    patch = sheet.transform(
+        (right - left, bottom - top), PILImage.Transform.AFFINE, inverse, PILImage.Resampling.BILINEAR
+    )
+    canvas.alpha_composite(patch, (left, top))
+
+
+@dataclass(frozen=True)
+class TMPSpriteQuad:
+    """One TMP sprite (EmojiOne) quad: a sheet region drawn onto the character's parallelogram.
+
+    ``source_rect`` is (left, top, right, bottom) in sheet pixels; the corners are in the
+    coordinate space of the list the quad travels in (text-layer local, or canvas pixels once
+    placed). ``color`` is the straight RGBA vertex colour the TextMeshPro/Sprite shader multiplies
+    the texture by.
+    """
+
+    source_rect: tuple[int, int, int, int]
+    top_left: tuple[float, float]
+    top_right: tuple[float, float]
+    bottom_left: tuple[float, float]
+    color: tuple[int, int, int, int]
+
+    def mapped(self, point: Callable[[float, float], tuple[float, float]]) -> TMPSpriteQuad:
+        return replace(
+            self,
+            top_left=point(*self.top_left),
+            top_right=point(*self.top_right),
+            bottom_left=point(*self.bottom_left),
+        )
+
+    @property
+    def bottom_right(self) -> tuple[float, float]:
+        return (
+            self.top_right[0] + self.bottom_left[0] - self.top_left[0],
+            self.top_right[1] + self.bottom_left[1] - self.top_left[1],
+        )
+
+    def bounds(self) -> tuple[float, float, float, float]:
+        points = (self.top_left, self.top_right, self.bottom_left, self.bottom_right)
+        return (
+            min(x for x, _ in points),
+            min(y for _, y in points),
+            max(x for x, _ in points),
+            max(y for _, y in points),
+        )
+
+    def affine(self) -> tuple[float, float, float, float, float, float]:
+        """Forward matrix from source-rect pixels (0..w, 0..h) to the quad (IR Transform layout)."""
+
+        width = self.source_rect[2] - self.source_rect[0]
+        height = self.source_rect[3] - self.source_rect[1]
+        (x0, y0), (x1, y1), (x2, y2) = self.top_left, self.top_right, self.bottom_left
+        return ((x1 - x0) / width, (x2 - x0) / height, x0, (y1 - y0) / width, (y2 - y0) / height, y0)
 
 
 @dataclass(frozen=True)

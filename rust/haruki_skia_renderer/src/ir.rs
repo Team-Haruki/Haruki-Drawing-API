@@ -716,6 +716,9 @@ pub struct UnityImageNode {
     pub sampling: ImageSampling,
     #[serde(default = "default_alpha")]
     pub alpha: f32,
+    /// Optional colour tint (a uGUI Image's vertex colour: `multiply`). Requires IR capability 32.
+    #[serde(default)]
+    pub tint: Option<Tint>,
 }
 
 /// Natural-size child scene rendered in isolation, then placed with custom-profile Unity
@@ -769,6 +772,8 @@ pub enum ImageBlend {
     SrcOver,
     Src,
     PasteLerp,
+    /// Additive (Skia `Plus`): destination + source, per premultiplied channel, clamped.
+    Plus,
 }
 
 fn default_alpha() -> f32 {

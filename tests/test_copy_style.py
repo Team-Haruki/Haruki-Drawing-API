@@ -61,6 +61,12 @@ _ALLOWED = {
     ("base/utils.py", "图片路径不能为空(None)"),
     # Durations follow Cloud's FormatDuration ("45秒"): no space between a number and its time unit.
     ("base/utils.py", "0秒"),
+    # GeneralContentView wordings copied verbatim from each server's masterdata wordings.json
+    # (WORD_TWITTER, WORD_MULTI_LIVE, WORD_CHALLENGE_LIVE, WORD_CHALLENGE_STAGE); the game draws them so.
+    ("profile/custom_profile/renderer.py", "前往X"),
+    ("profile/custom_profile/renderer.py", "多人LIVE"),
+    ("profile/custom_profile/renderer.py", "挑戰LIVE"),
+    ("profile/custom_profile/renderer.py", "挑戰STAGE"),
     # Characters the custom-profile TMP renderer treats as decorative; a character set, not text.
     ("profile/custom_profile/renderer.py", "●○■█▲△▼▽◣◢◤◥⌒～〜∽︵︶︿()（）【】、，,.-·|^*/\\I丶>〇 "),
 }

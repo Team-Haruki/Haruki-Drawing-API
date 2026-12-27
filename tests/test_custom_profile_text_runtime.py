@@ -604,7 +604,8 @@ def test_native_character_layout_advance_and_metric_modes(tmp_path: Path, monkey
     assert space.visible is False
     assert space.ascender == ascender - 1
 
-    renderer.tmp_font_library = SimpleNamespace(tab_advance=lambda *_args: 8.0)
+    tab_asset = SimpleNamespace(tab_width=1.0, tab_size=8.0, point_size=float(style.size), face_scale=1.0)
+    renderer.tmp_font_library = SimpleNamespace(active_asset=lambda *_args: tab_asset)
     next_advance = renderer_mod.PNGRenderer.tmp_native_next_x_advance
     assert next_advance(renderer, 8, "\t", style, "font", metrics, 1.0, 1.0) == 16
     assert next_advance(renderer, 9, "\t", style, "font", metrics, 1.0, 1.0) == 16
@@ -613,7 +614,7 @@ def test_native_character_layout_advance_and_metric_modes(tmp_path: Path, monkey
     monkeypatch.setattr(renderer, "tmp_character_spacing_advance", lambda *_args: 2.0)
     assert next_advance(renderer, 2, "A", normal_style, "font", metrics, 1.5, 1.0) == 13
 
-    renderer.tmp_font_library.tab_advance = lambda *_args: None
+    renderer.tmp_font_library.active_asset = lambda *_args: None
     assert next_advance(renderer, 0, "\t", normal_style, "font", metrics, 1.0, 1.0) > 0
 
     glyph_metrics = renderer_mod.PNGRenderer.tmp_native_glyph_metrics

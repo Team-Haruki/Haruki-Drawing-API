@@ -73,8 +73,12 @@ def skia_plot_enabled() -> bool:
 # 26 = bounded floating-point vector paths, including cubic curves and dashed strokes.
 # 27 = analytic ellipse path contours for subpixel markers; vector text geometry API.
 # 30 = grayscale Image tint with preserved alpha.
+# 31 = signed Unity image / subscene object_scale and SdfShape sdf_scale (negative = mirror).
+# 32 = optional UnityImage tint (custom-profile UI icons take their colorId as a vertex colour).
+# 33 = Image blend "plus" (additive specular of the custom-profile can badge); integral
+#      source_rect on pillow_lanczos Images (the member_cutout `deck` sprite window).
 # Keep this in sync with rust/haruki_skia_renderer/src/lib.rs. The CI checks import it.
-REQUIRED_NATIVE_IR_CAPABILITY = 30
+REQUIRED_NATIVE_IR_CAPABILITY = 33
 
 
 def load_native_renderer():

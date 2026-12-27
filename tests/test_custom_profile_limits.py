@@ -29,7 +29,7 @@ def _card(*, scale: object = 1.0) -> dict:
 
 @pytest.mark.parametrize(
     "scale",
-    [math.nan, math.inf, -1.0, 0.0, 10**400, "nan", "inf"],
+    [math.nan, math.inf, 0.0, -0.0, 10**400, "nan", "inf"],
 )
 def test_custom_profile_rejects_invalid_scale(scale: object) -> None:
     with pytest.raises(ValueError, match="scale"):
@@ -80,11 +80,22 @@ def test_custom_profile_accepts_many_elements() -> None:
             {"customProfileCard": {"shapes": [{"objectData": {"position": [1], "rotation": {}}}]}},
             "position must be an object",
         ),
+        (
+            {"customProfileCard": {"texts": [{"objectData": {"scale": {"x": 1, "y": 0}}}]}},
+            "scale must be nonzero on both axes",
+        ),
     ],
 )
 def test_custom_profile_rejects_invalid_scene_shapes(card, message) -> None:
     with pytest.raises(ValueError, match=message):
         validate_custom_profile_card(card)
+
+
+def test_custom_profile_accepts_mirrored_object_scale() -> None:
+    # Unity mirrors an object with a negative localScale; JP cards draw brush strokes that way.
+    validate_custom_profile_card(
+        {"customProfileCard": {"texts": [{"text": "x", "objectData": {"scale": {"x": 1.5, "y": -1.5}}}]}}
+    )
 
 
 def test_custom_profile_accepts_explicitly_empty_bucket() -> None:
@@ -149,21 +160,23 @@ def _text_card(text: str, *, size: float = 96.0) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("text", "match"),
+    "text",
     [
-        ("<size=nan>hello</size>", r"richText\.size"),
-        ("<size=0>hello</size>", r"richText\.size"),
-        ("<scale=inf>hello</scale>", r"richText\.scale"),
-        ("<rotate=inf>hello</rotate>", r"richText\.rotate"),
-        ("<cspace=inf>hello</cspace>", r"richText\.cspace"),
-        ("<mspace=inf>hello</mspace>", r"richText\.mspace"),
-        ("<line-height=inf>hello</line-height>", r"richText\.line_height"),
-        ("<voffset=inf>hello</voffset>", r"richText\.voffset"),
+        "<size=nan>hello</size>",
+        "<size=0>hello</size>",
+        "<scale=inf>hello</scale>",
+        "<rotate=inf>hello</rotate>",
+        "<cspace=inf>hello</cspace>",
+        "<mspace=inf>hello</mspace>",
+        "<line-height=inf>hello</line-height>",
+        "<voffset=inf>hello</voffset>",
+        "<size=99999>hello</size>",
     ],
 )
-def test_custom_profile_rejects_unbounded_effective_rich_text_style(text: str, match: str) -> None:
-    with pytest.raises(ValueError, match=match):
-        validate_custom_profile_card(_text_card(text))
+def test_custom_profile_accepts_rich_text_values_tmp_cannot_make_unbounded(text: str) -> None:
+    # TMP's ConvertToFloat skips letters ("inf" and "nan" read as 0) and rejects values above
+    # 32767, so a tag can never yield an infinite value. A zero size hides the text, as TMP does.
+    validate_custom_profile_card(_text_card(text))
 
 
 def test_custom_profile_accepts_bounded_effective_rich_text_style() -> None:

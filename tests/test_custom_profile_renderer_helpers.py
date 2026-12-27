@@ -473,7 +473,7 @@ def test_tmp_native_layout_character_preserves_mesh_metrics_and_whitespace_state
     monkeypatch.setattr(
         renderer,
         "tmp_native_fx_quad",
-        lambda left, right, top, bottom, *_: (left, bottom, left, top, right, top, right, bottom),
+        lambda left, right, top, bottom, *_, **_kw: (left, bottom, left, top, right, top, right, bottom),
     )
     monkeypatch.setattr(renderer, "tmp_native_next_x_advance", lambda *_: 30.0)
     monkeypatch.setattr(renderer, "tmp_native_character_info_x_advance", lambda *_: 31.0)
@@ -588,7 +588,7 @@ def test_prepare_direct_sdf_quads_runs_layout_audit_and_skips_clipped_glyphs(
 
     monkeypatch.setattr(renderer, "prepare_direct_sdf_quad", prepare_quad)
 
-    assert renderer.prepare_direct_sdf_quads({}, {}) == ["quad"]
+    assert renderer.prepare_direct_sdf_quads({}, {}, defer_static_atlas=True) == ["quad"]
     assert audited
     assert prepared_calls == [26, 25]
 
@@ -969,4 +969,10 @@ def test_tmp_native_mesh_bounds_expand_only_for_visible_characters(tmp_path: Pat
         0,
     )
     assert renderer.tmp_native_mesh_pixel_bounds(layout, None, "left", 10, 10) == (0.0, 0.0, 10, 10)
-    assert renderer.tmp_native_mesh_pixel_bounds(layout, [8], "center", 20, 10) == (0.0, -4, 20, 12)
+    # TMP centres on maxAdvance (the last visible character's pen position less the trailing
+    # spacing) inside widthOfTextArea = margin width + 0.0001.
+    max_advance = 1 - renderer.tmp_max_advance_offset("", style)
+    offset = (20 + 0.0001) / 2 - max_advance / 2
+    assert renderer.tmp_native_mesh_pixel_bounds(layout, [8], "center", 20, 10) == pytest.approx(
+        (min(0.0, -5 + offset), -4, max(20, 15 + offset), 12)
+    )

@@ -45,7 +45,8 @@ def test_crop_preserves_legacy_pivot_padding(pivot):
 def test_scene_field_budget_rejects_before_glyph_allocation(monkeypatch):
     renderer = object.__new__(PNGRenderer)
     character = SimpleNamespace(line_index=0, visible=True, char="A", style=SimpleNamespace(rotate=0))
-    layout = SimpleNamespace(characters=[character], lines=[SimpleNamespace(index=0, width=100)])
+    # aligned=True: the double carries no font metrics for the TMP line-alignment pass.
+    layout = SimpleNamespace(characters=[character], lines=[SimpleNamespace(index=0, width=100)], aligned=True)
     monkeypatch.setattr(renderer, "use_em_block", lambda run: False)
     monkeypatch.setattr(renderer, "tmp_native_unrotated_quad_size", lambda char: (100, 100))
 

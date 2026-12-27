@@ -158,8 +158,9 @@ def _validate_object_transform(object_data: object, *, label: str) -> None:
         raise ValueError(f"{label}.objectData.scale must be an object")
     sx = _finite_number(scale.get("x", 1.0), f"{label}.objectData.scale.x")
     sy = _finite_number(scale.get("y", sx), f"{label}.objectData.scale.y")
-    if sx <= 0 or sy <= 0:
-        raise ValueError(f"{label}.objectData.scale must be positive on both axes")
+    # A negative scale mirrors the object, as Unity draws a negative localScale; zero has no image.
+    if sx == 0 or sy == 0:
+        raise ValueError(f"{label}.objectData.scale must be nonzero on both axes")
 
     for group in ("position", "rotation"):
         values = object_data.get(group) or {}

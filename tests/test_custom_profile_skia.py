@@ -75,6 +75,20 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PAYLOAD_FILE = REPO_ROOT / "out" / "parity-payloads" / "custom_profile_card.json"
 
 
+def _card_children(scene: dict) -> list[dict]:
+    """Element nodes of a built card scene: the children of the ProfileCardView mask group."""
+
+    root = scene["root"]["children"]
+    group = root[0] if root and root[0].get("mask") == "mem:card_view.stencil" else None
+    return group["children"] if group is not None else root
+
+
+def _without_card_view(ir_json: bytes) -> bytes:
+    """IR JSON without the two constant ProfileCardView mask refs (not element rasters)."""
+
+    return ir_json.replace(b"mem:card_view.stencil", b"").replace(b"mem:card_view.graphic", b"")
+
+
 @pytest.fixture(autouse=True)
 def _clean_stats():
     tokens = push_request_context("test", "/api/pjsk/profile/custom-profile-card", "POST")
@@ -385,7 +399,7 @@ def test_unsupported_content_is_incomplete_without_allocating_legacy_layers():
 
     _, mem_images, report = _build_scene(_Renderer(), {})
 
-    assert not mem_images
+    assert not skia_mod.element_mem_images(mem_images)
     assert not report.complete
     assert report.hybrid_elements == 0
     assert report.unresolved_elements == 2
@@ -432,6 +446,9 @@ def test_sdf_shape_lowers_to_asset_node_without_pillow_raster(tmp_path, monkeypa
             self.shapes = {1: {"fileName": "round"}}
             self.colors = {2: "#112233", 3: "#aabbcc"}
 
+        def master_color(self, color_id):
+            return self.colors.get(int(color_id or 0)) or "#444466"
+
         def native_card_ref(self, card):
             return {}
 
@@ -452,10 +469,10 @@ def test_sdf_shape_lowers_to_asset_node_without_pillow_raster(tmp_path, monkeypa
 
     ir_json, mem_images, report = _build_scene(_Renderer(), {})
     scene = json.loads(ir_json)
-    nodes = scene["root"]["children"]
+    nodes = _card_children(scene)
     shape = next(node for node in nodes if node["type"] == "SdfShape")
 
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     assert shape["path"] == "shape/round.png"
     assert shape["sdf_scale"] == [1.5, 0.75]
     assert shape["post_scale"] == [1.1, 1.2]
@@ -508,9 +525,9 @@ def test_static_image_lowers_to_unity_asset_node_without_pillow_raster(tmp_path,
 
     ir_json, mem_images, report = _build_scene(_Renderer(), {})
     scene = json.loads(ir_json)
-    image = next(node for node in scene["root"]["children"] if node["type"] == "UnityImage")
+    image = next(node for node in _card_children(scene) if node["type"] == "UnityImage")
 
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     assert image["path"] == "background.png"
     assert image["object_scale"] == [0.8, 1.2]
     assert report.complete
@@ -632,12 +649,12 @@ def test_honor_subscene_does_not_reenter_pillow_for_an_unsupported_neighbor(
     finally:
         end_pillow_touch_scope(token)
     scene = json.loads(ir_json)
-    subscene = next(node for node in scene["root"]["children"] if node["type"] == "UnitySubscene")
+    subscene = next(node for node in _card_children(scene) if node["type"] == "UnitySubscene")
     subscene_paths = {node["path"] for node in _walk_ir_nodes(subscene["children"]) if node["type"] == "Image"}
 
     # Unsupported neighboring content declines the scene instead of materializing m0.
     # The eligible honor remains asset-backed, and no legacy pixels are allocated.
-    assert not mem_images
+    assert not skia_mod.element_mem_images(mem_images)
     assert subscene["size"] == [100, 40]
     assert subscene["object_scale"] == [0.75, 1.25]
     assert subscene["post_scale"] == [1.1, 1.2]
@@ -761,7 +778,7 @@ def test_native_honor_declines_when_a_supplied_overlay_is_missing(tmp_path, monk
     nodes = json.loads(ir_json)["root"]["children"]
 
     assert not any(node["type"] == "UnitySubscene" for node in nodes)
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     assert not report.complete
     assert report.native_elements == 0
     assert report.unresolved_elements == 1
@@ -1123,7 +1140,7 @@ def test_synthetic_honor_full_card_native_parity_with_rotation_and_two_stage_sca
     ir_json, mem_images, report = _build_scene(renderer, {})
     assert report.complete
     assert report.native_elements == 1
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     native_result = _native.render_scene(ir_json, mem_images)
     native_payload = skia_mod.payload_from_native(native_result)
     native_image = Image.open(BytesIO(native_payload.image_bytes)).convert("RGBA")
@@ -1660,8 +1677,8 @@ def test_bonds_honor_category_only_fixture_is_native_pixel_pure(is_main_honor, t
 
     assert report.complete
     assert report.classifications_by_kind == {"bonds_honor": {"native": 1}}
-    assert mem_images == {}
-    assert b"mem:" not in ir_json
+    assert skia_mod.element_mem_images(mem_images) == {}
+    assert b"mem:" not in _without_card_view(ir_json)
     assert pillow_touches.counts == {}
     scene = json.loads(ir_json)
     assert any(node.get("blend") == "paste_lerp" for node in _walk_ir_nodes(scene["root"]["children"]))
@@ -1910,7 +1927,8 @@ def test_native_honor_deck_resizes_badge_natively(monkeypatch):
 
     assert skia_mod._emit_native_honor_deck(_Renderer(), content, scene) == "native"
     assert "pillow_lanczos" in json.dumps(builder.build())
-    assert scene.mem_images == {}
+    # Only the package-embedded placeholder sprite of the two empty slots travels in memory.
+    assert set(scene.mem_images) <= {"embedded.general.bg_base_round_h80_wh"}
 
 
 def test_native_profile_honor_badge_classifies_candidate_outcomes(monkeypatch):
@@ -1980,9 +1998,9 @@ def test_native_honor_declines_invalid_scale_before_mutating_scene(monkeypatch):
 
     builder = skia_mod._new_builder(100, 100)
     scene = skia_mod._SceneAssembler(builder, (100, 100), 1024)
-    content = NativeContent(1, "honor", {}, {"visible": True, "scale": {"x": -1, "y": 1}})
-
-    assert not skia_mod._emit_native_honor(_Renderer(), content, scene)
+    for scale in ({"x": 0.0, "y": 1}, {"x": float("nan"), "y": 1}):
+        content = NativeContent(1, "honor", {}, {"visible": True, "scale": scale})
+        assert not skia_mod._emit_native_honor(_Renderer(), content, scene)
     assert builder.build()["root"]["children"] == []
 
 
@@ -2110,10 +2128,10 @@ def test_unsupported_element_cannot_allocate_mem_before_native_honor(
     finally:
         end_pillow_touch_scope(token)
     scene = json.loads(ir_json)
-    subscene = next(node for node in scene["root"]["children"] if node["type"] == "UnitySubscene")
+    subscene = next(node for node in _card_children(scene) if node["type"] == "UnitySubscene")
     subscene_paths = {node["path"] for node in _walk_ir_nodes(subscene["children"]) if node["type"] == "Image"}
 
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     assert subscene["size"] == [100, 40]
     assert subscene["object_scale"] == [0.75, 1.25]
     assert subscene["post_scale"] == [1.1, 1.2]
@@ -2218,8 +2236,8 @@ def test_card_member_category_only_fixture_is_native_pixel_pure(
 
     assert report.complete
     assert report.classifications_by_kind == {"card_member": {"native": 1}}
-    assert mem_images == {}
-    assert b"mem:" not in ir_json
+    assert skia_mod.element_mem_images(mem_images) == {}
+    assert b"mem:" not in _without_card_view(ir_json)
     assert pillow_touches.counts == {}
 
     native_payload = skia_mod.payload_from_native(native_result)
@@ -2345,6 +2363,10 @@ def test_static_category_only_fixture_is_native_pixel_pure_with_transform(kind, 
         def render_content_for_card(self, content):  # pragma: no cover - must not run
             raise AssertionError("eligible direct-image content must not enter the Pillow renderer")
 
+        def user_interface_icon_tint(self, item):
+            # IconShapeContentView: master colour RGB as the Image colour, alpha from the data.
+            return (68, 68, 102, 255), 0.75
+
     renderer = _Renderer()
     token = begin_pillow_touch_scope()
     try:
@@ -2356,8 +2378,8 @@ def test_static_category_only_fixture_is_native_pixel_pure_with_transform(kind, 
 
     assert report.complete
     assert report.classifications_by_kind == {kind: {"native": 1}}
-    assert mem_images == {}
-    assert b"mem:" not in ir_json
+    assert skia_mod.element_mem_images(mem_images) == {}
+    assert b"mem:" not in _without_card_view(ir_json)
     assert pillow_touches.counts == {}
 
     native_payload = skia_mod.payload_from_native(native_result)
@@ -2374,6 +2396,9 @@ def test_static_category_only_fixture_is_native_pixel_pure_with_transform(kind, 
     transformer.clip_canvas_transform = True
     transformer.max_layer_pixels = 8 * 1024 * 1024
     transformer.premultiply_alpha_transforms = False
+    if kind == "user_interface_icon":
+        assert b'"tint"' in ir_json
+        source = ImageChops.multiply(source, Image.new("RGBA", source.size, (68, 68, 102, round(0.75 * 255))))
     prepared = transformer.prepare_transformed_layer(
         (source, (source.width / 2.0, source.height / 2.0)),
         object_data,
@@ -2439,7 +2464,7 @@ def test_scene_oversized_tmp_text_uses_sparse_native_quads_before_pillow(monkeyp
 
     _, mem_images, report = _build_scene(renderer, {})
 
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     assert len(renderer.direct_calls) == 2
     assert renderer.direct_calls[0][2] == {"max_field_bytes": sys.maxsize}
     assert renderer.direct_calls[1][2] == {
@@ -2480,7 +2505,7 @@ def test_scene_classifies_raw_whitespace_text_as_native_noop(monkeypatch):
 
     _, mem_images, report = _build_scene(_Renderer(), {})
 
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     assert report.complete
     assert report.noop_elements == 1
     assert report.missing_elements == 0
@@ -2536,7 +2561,7 @@ def test_scene_oversized_non_decorative_tmp_uses_sparse_native_quads(monkeypatch
 
     _, mem_images, report = _build_scene(renderer, {})
 
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     assert renderer.direct_calls == [
         (
             content.item,
@@ -2583,7 +2608,7 @@ def test_native_card_general_declines_failed_cards_and_transform(monkeypatch):
 
     renderer = _Renderer()
     monkeypatch.setattr(skia_mod, "_native_card_general_name", lambda *_args: "LeaderCard")
-    monkeypatch.setattr(skia_mod._NativeGeneralTextMetrics, "create", lambda *_args: None)
+    monkeypatch.setattr(skia_mod._NativeGeneralTextMetrics, "create", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(skia_mod, "_prepare_native_leader_card", lambda *_args: None)
     assert skia_mod._emit_native_card_general(renderer, content, object()) is None
 
@@ -2675,7 +2700,7 @@ def test_scene_declines_unsupported_content_without_rendering_pillow_layers():
 
     _, mem_images, report = _build_scene(_Renderer(), {})
 
-    assert mem_images == {}
+    assert skia_mod.element_mem_images(mem_images) == {}
     assert not report.complete
     assert report.hybrid_elements == 0
     assert report.unresolved_elements == 2
@@ -2896,3 +2921,95 @@ def test_custom_profile_route_preserves_allocation_error_code(monkeypatch, defer
     assert caught.value.status_code == 400
     assert caught.value.code == "content_too_large"
     assert "16000000 pixels" in caught.value.detail
+
+
+def _emit_mirrored_sdf_text(monkeypatch, scale: dict, rotation: dict) -> dict:
+    layer = SimpleNamespace(crop=(0, 0, 40, 20), layout=SimpleNamespace(pivot=(10.0, 5.0)), glyphs=[object()])
+
+    class _Renderer:
+        position_scale_x = 1.0
+        position_scale_y = 1.0
+        rotation_sign = -1
+
+        @staticmethod
+        def prepare_tmp_sdf_text_layer(*_args, **_kwargs):
+            return layer
+
+        @staticmethod
+        def unity_point(_position):
+            return 100.0, 100.0
+
+    monkeypatch.setattr(skia_mod._SceneAssembler, "emit_sdf_quads", lambda _scene, _quads: True)
+    builder = skia_mod._new_builder(200, 200)
+    scene = skia_mod._SceneAssembler(builder, (200, 200), 1 << 20)
+    content = NativeContent(1, "text", {}, {"visible": True, "scale": scale, "rotation": rotation})
+    assert skia_mod._emit_native_sdf_tmp_text(_Renderer(), content, scene)
+    (node,) = builder.build()["root"]["children"]
+    return node
+
+
+def test_native_sdf_text_negative_scale_mirrors_about_the_pivot(monkeypatch):
+    # Unity mirrors a negative localScale about the pivot. The 40x20 layer has its pivot at
+    # (10, 5) and the pivot lands on (100, 100): unmirrored its centre is (110, 105), and a
+    # y-mirror moves the centre to the other side of the pivot, (110, 95).
+    node = _emit_mirrored_sdf_text(monkeypatch, {"x": 1.0, "y": -1.0}, {})
+    assert node["type"] == "UnitySubscene"
+    assert node["size"] == [40, 20]
+    assert node["object_scale"] == [1.0, -1.0]
+    assert node["anchor"] == pytest.approx([110.0, 95.0])
+    assert node["rotation"] == pytest.approx(0.0)
+
+    # Rotated, the pivot still lands on the anchor: anchor + R(angle) * F * (pivot - centre).
+    theta = math.radians(30.0)
+    rotation = {"z": math.sin(-theta / 2), "w": math.cos(-theta / 2)}
+    node = _emit_mirrored_sdf_text(monkeypatch, {"x": -2.0, "y": 1.0}, rotation)
+    assert node["size"] == [80, 20]
+    assert node["object_scale"] == [-1.0, 1.0]
+    angle = math.radians(node["rotation"])
+    c, s = math.cos(angle), math.sin(angle)
+    px, py = -(20.0 - 40.0), 5.0 - 10.0  # F * (pivot - centre) with the pivot at (20, 5)
+    ax, ay = node["anchor"]
+    assert (ax + c * px - s * py, ay + s * px + c * py) == pytest.approx((100.0, 100.0))
+
+
+def test_native_sdf_text_declines_non_finite_scale(monkeypatch):
+    class _Renderer:
+        position_scale_x = 1.0
+        position_scale_y = 1.0
+
+        @staticmethod
+        def prepare_tmp_sdf_text_layer(*_args, **_kwargs):
+            return SimpleNamespace(crop=(0, 0, 4, 4), layout=SimpleNamespace(pivot=(0.0, 0.0)), glyphs=[])
+
+    scene = skia_mod._SceneAssembler(skia_mod._new_builder(10, 10), (10, 10), 1024)
+    content = NativeContent(1, "text", {}, {"visible": True, "scale": {"x": 1.0, "y": float("inf")}})
+    assert not skia_mod._emit_native_sdf_tmp_text(_Renderer(), content, scene)
+
+
+def test_sdf_atlas_quads_mix_with_field_quads_in_order(monkeypatch):
+    # A TMP underline / highlight is a field quad inside an otherwise asset-backed glyph run.
+    from src.sekai.profile.custom_profile.float_field import FloatField
+
+    monkeypatch.setattr(skia_mod, "_relative_asset_path", lambda path: "tmp/atlas.png")
+    scalars = SimpleNamespace(face_color=(255, 255, 255), face_scale=1.0, face_w=0.5, alpha=1.0, underlay=None)
+    atlas = DirectSdfAtlasQuad(
+        atlas_path=Path("ignored.png"),
+        atlas_size=(64, 64),
+        crop=(0, 0, 4, 4),
+        field_size=(4, 4),
+        size=(4, 4),
+        affine=(1.0, 0.0, 0.0, 0.0, 1.0, 0.0),
+        left=1,
+        top=2,
+        scalars=scalars,
+    )
+    import numpy as np
+
+    bar = SimpleNamespace(
+        field=FloatField.from_array(np.full((2, 6), 0.7, dtype=np.float32)), left=3, top=5, scalars=scalars
+    )
+    scene = skia_mod._SceneAssembler(skia_mod._new_builder(32, 32), (32, 32), 1024)
+    assert scene.emit_sdf_quads([atlas, bar])
+    children = scene.builder.build()["root"]["children"]
+    assert [child["type"] for child in children] == ["SdfAtlasQuad", "SdfQuad"]
+    assert len(scene.mem_images) == 1

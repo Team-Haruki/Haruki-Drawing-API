@@ -26,7 +26,7 @@ Reference implementation: [Pillow's FreeType driver](https://github.com/python-p
 - `Text.engine="freetype_basic"` produces an A8 mask natively, then Skia applies
   the paint/shader, scene transform, clip, and final composition. This is native
   FreeType + Skia, not a call back to Pillow and not CoreText glyph rasterization.
-  This change raised `IR_CAPABILITY` to 18 on both sides; it has moved on since (currently 29).
+  This change raised `IR_CAPABILITY` to 18 on both sides; it has moved on since (currently 33).
 - IRPainter selects this mode for BASIC non-emoji, non-adaptive text. The CJK
   reference baseline is then measured natively; IRBuilder does not call Pillow to
   normalize that node's baseline. Explicit PIL font inputs retain their actual

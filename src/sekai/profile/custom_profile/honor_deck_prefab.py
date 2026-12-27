@@ -45,6 +45,17 @@ class HonorDeckPanelPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class HonorDeckEmptySlotPlan:
+    """The ``Empty`` placeholder (UIPartsHonorImageNothing body) of a slot without an honor."""
+
+    index: int
+    target_rect: HonorDeckRect
+    sprite_name: str = "bg_base_round_h80_wh"
+    tint: tuple[float, float, float, float] = (0.6902, 0.7373, 0.7843, 1.0)
+    sliced_border: tuple[int, int, int, int] = (44, 0, 44, 0)
+
+
+@dataclass(frozen=True, slots=True)
 class HonorDeckRequestCandidates:
     """Ordered resolver input for one expected profile-honor slot.
 
@@ -109,6 +120,7 @@ class HonorDeckPlan:
     service_raster_size: HonorDeckSize
     panel: HonorDeckPanelPlan | None
     slots: tuple[HonorDeckSlotPlan, ...]
+    empty_slots: tuple[HonorDeckEmptySlotPlan, ...] = ()
 
     @property
     def expected_slot_count(self) -> int:
@@ -169,17 +181,16 @@ def build_honor_deck_plan(
     profile_honors: Iterable[Mapping[str, Any]] | None,
     *,
     include_panel: bool = True,
-) -> HonorDeckPlan | None:
-    """Build an HonorDeck plan from profile rows, or ``None`` when no rows exist.
+) -> HonorDeckPlan:
+    """Build an HonorDeck plan from profile rows.
 
     Rows are stably sorted by integer ``seq`` and only the first three are visible. Every
     returned slot is expected: a renderer may render the whole plan or decline it, but must
-    not call a plan complete after silently dropping an unresolved slot.
+    not call a plan complete after silently dropping an unresolved slot. Slots without a row
+    show the prefab's grey ``Empty`` placeholder; the panel is drawn even with no honors.
     """
 
     rows = list(profile_honors or ())
-    if not rows:
-        return None
     if not all(isinstance(row, Mapping) for row in rows):
         raise TypeError("HonorDeck profile rows must be mappings")
 
@@ -216,6 +227,11 @@ def build_honor_deck_plan(
         service_raster_size=HONOR_DECK_SERVICE_RASTER_SIZE,
         panel=HonorDeckPanelPlan() if include_panel else None,
         slots=tuple(slots),
+        empty_slots=tuple(
+            HonorDeckEmptySlotPlan(index, target_rect)
+            for index, (_mode, _size, target_rect) in enumerate(_SLOT_LAYOUT)
+            if index >= len(slots)
+        ),
     )
 
 
@@ -225,6 +241,7 @@ __all__ = [
     "HONOR_DECK_NATURAL_SIZE",
     "HONOR_DECK_SERVICE_RASTER_SIZE",
     "HONOR_DECK_SUB_BADGE_SIZE",
+    "HonorDeckEmptySlotPlan",
     "HonorDeckPanelPlan",
     "HonorDeckPlan",
     "HonorDeckRequestCandidates",

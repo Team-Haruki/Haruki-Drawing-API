@@ -78,8 +78,11 @@ def test_branch_specs_only_include_assets_used_by_that_branch() -> None:
         "rank_img",
         "frame_img",
         "frame_degree_level_img",
-        "scroll_img",
     )
+    # Unique levels do not depend on the frame; only live-master (fc_ap) honors load a scroll.
+    frameless_birthday = HonorRequest(honor_type="birthday", group_type="birthday", honor_img_path="base.png")
+    assert "frame_degree_level_img" in _spec_map(frameless_birthday)
+    assert "scroll_img" in _spec_map(HonorRequest(honor_type="normal", group_type="fc_ap", honor_img_path="b.png"))
 
     bonds = HonorRequest(
         honor_type="bonds",
@@ -207,7 +210,8 @@ def test_rank_resolver_exception_is_ignored_by_its_optional_policy() -> None:
 def test_supplied_overlay_missing_makes_request_hybrid(field: str) -> None:
     kwargs = {
         "honor_type": "birthday",
-        "group_type": "event",
+        # A live-master group so the scroll overlay is one of the branch's assets.
+        "group_type": "fc_ap",
         "honor_img_path": "base.png",
         "frame_img_path": "frame.png",
         field: "missing-overlay.png",

@@ -30,11 +30,6 @@ from .widget import (
     honor_group_uses_scroll_level as honor_group_uses_scroll_level,
 )
 
-# NOTE deliberately NOT re-exported: is_world_link_rank_style / resolve_event_rank_position. They
-# have no importers, and resolve_event_rank_position's signature changed in the widget-tree port
-# (PIL images -> size tuples). Keeping the old public name pointing at new semantics is how you
-# break an out-of-tree caller silently; import them from .widget if you ever need them.
-
 logger = logging.getLogger(__name__)
 
 

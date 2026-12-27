@@ -41,7 +41,7 @@ from src.sekai.profile.custom_profile.renderer import (
     resize_rgba_premul,
 )
 from src.sekai.profile.custom_profile.split import decode_custom_profile_render_request
-from src.sekai.profile.custom_profile.svg import TextRun, TextStyle, parse_tmp_text
+from src.sekai.profile.custom_profile.svg import TMP_POS_SENTINEL, TextRun, TextStyle, parse_tmp_text
 
 
 def _base_tmp_style() -> TextStyle:
@@ -80,19 +80,22 @@ def test_custom_profile_tmp_parser_tolerates_real_profile_tag_typos() -> None:
     tokens = parse_tmp_text("<scale=1.8.><#FDECEI><pos=35><alpha=61#>●", _base_tmp_style())
     runs = [token for token in tokens if isinstance(token, TextRun)]
 
-    assert len(runs) == 1
-    assert runs[0].text == "●"
+    # <pos> is a one-shot pen move carried by its own sentinel run, not a style of the text after it.
+    assert [run.text for run in runs] == [TMP_POS_SENTINEL, "●"]
+    assert runs[0].style.pos == 35.0
+    runs = runs[1:]
     assert runs[0].style.scale_x == 1.8
     assert runs[0].style.color == "#fdecef"
-    assert runs[0].style.pos == 35.0
-    assert 0.37 < runs[0].style.alpha < 0.39
+    assert runs[0].style.pos is None
+    # TMP reads <alpha> from tag characters 7 and 8 ("1" and "#"); a non-hex character counts as 15.
+    assert runs[0].style.alpha == pytest.approx(0x1F / 255)
 
 
 def test_custom_profile_tmp_parser_consumes_pos_tag_between_symbols() -> None:
     tokens = parse_tmp_text("<size=80><scale=0.7><#D56844>▲<pos=35><voffset=-14>▲", _base_tmp_style())
     runs = [token for token in tokens if isinstance(token, TextRun)]
 
-    assert "".join(run.text for run in runs) == "▲▲"
+    assert "".join(run.text for run in runs) == f"▲{TMP_POS_SENTINEL}▲"
     assert not any("<" in run.text or ">" in run.text for run in runs)
 
 
@@ -895,9 +898,14 @@ def test_custom_profile_profile_level_helpers_accept_list_dict_and_fallback_rows
             "userHonors": ["invalid", [1], [2, 4], {"honorId": 3, "honorLevel": 5}],
             "userProfileHonors": [{"honorId": 6, "honorLevel": 7}],
             "userBondsHonors": [[8, 9], {"bondsHonorId": 10, "bondsHonorLevel": 11}],
-            "userHonorMissions": [{"honorId": 12, "missionProgress": 13}],
+            "userHonorMissions": [
+                {"honorMissionType": "other_mission", "progress": 1},
+                {"honorMissionType": "play_live", "progress": 13},
+            ],
         },
     )
+    # HonorUtility.TryFindUserHonorMissionProgress matches rows by the honor's honorMissionType.
+    renderer.honors = {12: {"honorMissionType": "play_live"}, 99: {}}
 
     assert renderer.user_honor_level_for(1) == 0
     assert renderer.user_honor_level_for(2) == 4
@@ -2295,7 +2303,7 @@ def test_custom_profile_card_display_list_builders_are_stable_pillow_free_and_un
     placeholder = renderer.build_empty_profile_deck_card_display_list((156, 242))
 
     assert isinstance(full.ops[0], CardCoverArtOp)
-    assert isinstance(deck.ops[0], CardCoverArtOp)
+    assert isinstance(deck.ops[1], CardCoverArtOp)
     assert deck.render_size == (156, 242)
     assert not any(isinstance(op, CardAlphaMaskOp) for op in full.ops + deck.ops)
     assert leader is not None
@@ -2576,12 +2584,14 @@ def test_custom_profile_music_clear_info_uses_profile_counts(tmp_path: Path) -> 
 
     image = renderer.render_general_music_clear_info()
 
-    assert image.size == (860, 318)
+    assert image.size == (880, 380)
     assert renderer.music_clear_count_map()["master"]["fullCombo"] == 5
     assert renderer.music_clear_count_map()["master"]["allPerfect"] == 6
-    assert _image_has_content_in_box(image, (344, 12, 516, 50))
-    assert _image_has_content_in_box(image, (344, 174, 516, 212))
-    assert not _image_has_content_in_box(image, (344, 224, 516, 238))
+    # Clear label (10,-2)-(870,54), FullCombo label (10,180)-(870,236); nothing between the
+    # Clear block (its dotted divider ends at y 163.5) and the FullCombo label.
+    assert _image_has_content_in_box(image, (344, 0, 516, 54))
+    assert _image_has_content_in_box(image, (344, 180, 516, 236))
+    assert not _image_has_content_in_box(image, (0, 164, 880, 178))
 
 
 def test_custom_profile_music_clear_select_tab_info_draws_value_panel(tmp_path: Path) -> None:
@@ -2589,9 +2599,11 @@ def test_custom_profile_music_clear_select_tab_info_draws_value_panel(tmp_path: 
 
     image = renderer.render_general_music_clear_select_tab_info()
 
-    assert image.size == (860, 166)
-    assert _image_has_content_in_box(image, (32, 80, 828, 158))
-    assert not _image_has_content_in_box(image, (32, 58, 828, 72))
+    # JP 7.1.0: 880x238 with the tab strip at y 40..97.25 and the difficulty rows below it.
+    assert image.size == (880, 238)
+    assert _image_has_content_in_box(image, (26, 40, 854, 97))
+    assert _image_has_content_in_box(image, (26, 120, 854, 199))
+    assert not _image_has_content_in_box(image, (0, 0, 880, 39))
 
 
 def test_custom_profile_general_x_uses_twitter_id(tmp_path: Path) -> None:
@@ -2599,9 +2611,10 @@ def test_custom_profile_general_x_uses_twitter_id(tmp_path: Path) -> None:
 
     image = renderer.render_general_x()
 
-    assert image.size == (548, 64)
-    assert _image_has_content_in_box(image, (20, 12, 74, 52))
-    assert _image_has_content_in_box(image, (95, 12, 420, 52))
+    # JP 7.1.0 X prefab: 823x76 with the logo at (42.2, 21)-(76.2, 55) and the id from x 127.25.
+    assert image.size == (823, 76)
+    assert _image_has_content_in_box(image, (42, 21, 77, 55))
+    assert _image_has_content_in_box(image, (127, 6, 484, 69))
 
 
 def test_custom_profile_jp_general_labels_are_localized(tmp_path: Path) -> None:
@@ -2623,7 +2636,7 @@ def test_custom_profile_general_content_maps_jp_x(tmp_path: Path) -> None:
     rendered = renderer.render_general_content({"type": 1})
 
     assert isinstance(rendered, tuple)
-    assert rendered[0].size == (548, 64)
+    assert rendered[0].size == (823, 76)
 
 
 def test_custom_profile_chara_rank_icons_can_be_passed_by_cloud(tmp_path: Path) -> None:
@@ -2722,10 +2735,10 @@ def test_custom_profile_character_rank_scroll_masks_fifth_row_text(tmp_path: Pat
         },
     )
     assert display_list is not None
-    viewport = display_list.ops[4]
-    assert isinstance(viewport, GeneralViewportOp)
+    viewport = next(op for op in display_list.ops if isinstance(op, GeneralViewportOp))
     row_five_rank = next(op for op in viewport.children if isinstance(op, GeneralTextOp) and op.text == "49")
-    assert row_five_rank.pos == (140.5, 453.0)
+    # Rank text: DB 32 middle-centred in its 132x49 box, so the baseline is centre + 0.38 em.
+    assert row_five_rank.pos == pytest.approx((140.5, 453.0 + 0.38 * 32))
     assert row_five_rank.pos[1] > viewport.viewport_size[1]
     assert adapter.render(display_list).tobytes() == image.tobytes()
 
@@ -2848,6 +2861,51 @@ def test_custom_profile_honor_transform_keeps_native_canvas(tmp_path: Path) -> N
 
     assert prepared is not None
     assert prepared.image.size == (20, 20)
+
+
+def test_custom_profile_negative_object_scale_mirrors_layer_about_its_pivot(tmp_path: Path) -> None:
+    # Unity draws a negative localScale mirrored about the pivot: the red pixel left of the
+    # pivot lands right of it, and the layer is resized by the scale's magnitude.
+    layer = Image.new("RGBA", (8, 4), (0, 0, 0, 0))
+    layer.putpixel((1, 0), (255, 0, 0, 255))
+    (tmp_path / "fonts").mkdir()
+    (tmp_path / "asset").mkdir()
+    renderer = PNGRenderer(
+        masterdata=None,
+        assets=tmp_path / "asset",
+        fonts=tmp_path / "fonts",
+        resources={},
+        tmp_font_metadata=None,
+        shape_sprite_dir=None,
+        unity_ui_sprite_dir=None,
+        profile_context={},
+        region="cn",
+        position_scale=1.0,
+        clip_canvas_transform=False,
+    )
+
+    anchor = renderer.unity_point({"x": 0, "y": 0})
+
+    def red_pixels(scale: dict[str, float]) -> set[tuple[float, float]]:
+        """Red pixel centres relative to the anchor, where the pivot lands."""
+        prepared = renderer.prepare_transformed_layer(
+            (layer, (2, 1)),
+            {"position": {"x": 0, "y": 0}, "rotation": {"z": 0}, "scale": scale},
+            "general",
+        )
+        assert prepared is not None
+        image, (left, top) = prepared.image, prepared.xy
+        return {
+            (left + x + 0.5 - anchor[0], top + y + 0.5 - anchor[1])
+            for x in range(image.width)
+            for y in range(image.height)
+            if image.getpixel((x, y))[3] > 128
+        }
+
+    assert red_pixels({"x": 1, "y": 1}) == {(-0.5, -0.5)}
+    assert red_pixels({"x": -1, "y": 1}) == {(0.5, -0.5)}
+    assert red_pixels({"x": 1, "y": -1}) == {(-0.5, 0.5)}
+    assert red_pixels({"x": -1, "y": -1}) == {(0.5, 0.5)}
 
 
 def test_custom_profile_general_deck_card_uses_deck_cutout_art(tmp_path: Path) -> None:
@@ -3758,3 +3816,35 @@ def test_honor_customization_reads_game_keys() -> None:
     custom = renderer_mod.honor_customization_from({"honorBackgroundId": 3, "honorWordId": None})
     assert custom == renderer_mod.HonorCustomization(3, 0)
     assert custom
+
+
+def test_leader_ribbon_uses_the_regions_own_wording(tmp_path: Path) -> None:
+    from src.sekai.profile.custom_profile.localized_ui_sprites import localized_ui_sprite_png
+
+    shared_dir = tmp_path / "static_images" / "customprofile"
+    shared_dir.mkdir(parents=True)
+    Image.new("RGBA", (132, 76), (255, 0, 0, 255)).save(shared_dir / "label_mark_leader_L_pk.png")
+
+    for sub in ("cn", "jp", "jp2"):
+        (tmp_path / sub).mkdir()
+    # CN: the shared node copy is the CN wording.
+    cn = _make_renderer(tmp_path / "cn", region="cn")
+    assert cn.card_sprite_ref("label_mark_leader_L_pk").path == shared_dir / "label_mark_leader_L_pk.png"
+
+    # JP without a regional file: never the shared CN ribbon, the embedded JP one instead.
+    jp = _make_renderer(tmp_path / "jp", region="jp")
+    ref = jp.card_sprite_ref("label_mark_leader_L_pk")
+    embedded = localized_ui_sprite_png("jp", "label_mark_leader_L_pk")
+    assert ref.path is None
+    assert embedded is not None
+    assert ref.embedded_png == embedded
+    sprite = jp.unity_ui_sprite("label_mark_leader_L_pk")
+    assert sprite is not None
+    assert sprite.size == (132, 76)
+    assert sprite.getpixel((66, 38)) != (255, 0, 0, 255)
+
+    # A regional file wins over both.
+    (shared_dir / "jp").mkdir()
+    Image.new("RGBA", (132, 76), (0, 0, 255, 255)).save(shared_dir / "jp" / "label_mark_leader_L_pk.png")
+    jp2 = _make_renderer(tmp_path / "jp2", region="jp")
+    assert jp2.card_sprite_ref("label_mark_leader_L_pk").path == shared_dir / "jp" / "label_mark_leader_L_pk.png"

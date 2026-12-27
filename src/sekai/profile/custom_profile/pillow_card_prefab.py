@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar, Protocol, TypeAlias
 
@@ -20,6 +21,7 @@ from .card_prefab import (
     CardTextOp,
     Rect,
     Sampling,
+    unity_preserve_aspect_rect,
 )
 
 PillowAssetLoader: TypeAlias = Callable[[Path | None], Image.Image | None]
@@ -91,6 +93,14 @@ class PillowCardAdapter:
         return resized.crop((left, top, left + target_w, top + target_h))
 
     def _paste_sprite(self, image: Image.Image, op: CardSpriteOp) -> None:
+        if op.preserve_aspect_pivot is not None:
+            source = self._sprite_loader(op.resource.name) or self._load_asset(op.resource.fallback_path)
+            if source is not None:
+                op = replace(
+                    op,
+                    rect=unity_preserve_aspect_rect(op.rect, source.size, op.preserve_aspect_pivot),
+                    preserve_aspect_pivot=None,
+                )
         resample = self._RESAMPLING[op.sampling]
         if self._sprite_paster(image, op.resource.name, op.rect, resample=resample):
             return
@@ -129,6 +139,8 @@ class PillowCardAdapter:
                 source = self._load_asset(op.path)
                 if source is None:
                     raise FileNotFoundError(f"required card art is missing: {op.path}")
+                if op.source_rect is not None:
+                    source = source.crop(tuple(round(value) for value in op.source_rect))
                 art = self._resize_cover_aligned(
                     source,
                     op.cover_size,

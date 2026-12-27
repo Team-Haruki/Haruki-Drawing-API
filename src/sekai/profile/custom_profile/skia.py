@@ -55,7 +55,14 @@ from src.sekai.profile.custom_profile.general_prefab import (
     GeneralPrefabOp,
     GeneralSpriteChoiceOp,
 )
-from src.sekai.profile.custom_profile.renderer import STATIC_IMAGE_CONTENT_KINDS, DirectSdfAtlasQuad, DirectSdfFontQuad
+from src.sekai.profile.custom_profile.renderer import (
+    STATIC_IMAGE_CONTENT_KINDS,
+    DirectSdfAtlasQuad,
+    DirectSdfFontQuad,
+    TMPSpriteQuad,
+    data_alpha,
+)
+from src.sekai.profile.custom_profile.tmp_sprites import TMP_SPRITE_SHEET_SIZE, tmp_sprite_sheet_rgba
 from src.sekai.skia_renderer.ir_builder import clip_pillow_rrect
 
 _OMIKUJI_FONT_IR_NAME = "custom_profile_omikuji"
@@ -85,6 +92,7 @@ from src.sekai.base.utils import AssetImageRef, ImageSource, run_in_pool
 from src.sekai.honor.assets import resolve_honor_assets
 from src.sekai.honor.model import HonorRequest
 from src.sekai.honor.widget import build_honor_badge_canvas
+from src.sekai.profile.custom_profile.badge_lighting import BADGE_DIFFUSE_SCALE, badge_specular_png
 from src.sekai.profile.custom_profile.card_prefab import (
     CardAlphaMaskOp,
     CardCoverArtOp,
@@ -92,8 +100,11 @@ from src.sekai.profile.custom_profile.card_prefab import (
     CardRectOp,
     CardSpriteOp,
     CardTextOp,
+    unity_preserve_aspect_rect,
 )
+from src.sekai.profile.custom_profile.card_view_mask import card_view_mask_pngs
 from src.sekai.profile.custom_profile.general_prefab import (
+    GENERAL_FONT_EB,
     GeneralAssetImageOp,
     GeneralFontRef,
     GeneralRoundedRectOp,
@@ -103,6 +114,7 @@ from src.sekai.profile.custom_profile.general_prefab import (
     build_general_prefab_display_list,
     story_favorite_asset_key,
 )
+from src.sekai.profile.custom_profile.general_ui_sprites import general_ui_sprite_png
 from src.sekai.profile.custom_profile.honor_deck_prefab import (
     build_honor_deck_plan,
     honor_deck_request_candidates,
@@ -114,6 +126,8 @@ from src.sekai.profile.custom_profile.renderer import (
     GENERAL_MUSIC_DIFFICULTIES,
     GENERAL_NATIVE_SIZES,
     GENERAL_PREFAB_PALETTE,
+    PROFILE_CARD_VIEW_H,
+    PROFILE_CARD_VIEW_W,
     PROFILE_RENDER_VIEW_H,
     PROFILE_RENDER_VIEW_W,
     SHAPE_NATIVE_OUTLINE_FILL_RATIO_FACTOR,
@@ -178,6 +192,10 @@ _NATIVE_GENERAL_PREFABS = frozenset(
     }
 )
 _GENERAL_FONT_IR_NAME = "custom_profile_general"
+_GENERAL_EB_FONT_IR_NAME = "custom_profile_general_eb"
+# Resource-path marker for a package-embedded sprite (general_ui_sprites), resolved at emit time.
+_EMBEDDED_GENERAL_SPRITE = "embedded-general:"
+_EMBEDDED_CARD_SPRITE = "embedded.card."
 _NATIVE_CARD_GENERAL_PREFABS = frozenset({"LeaderCard", "Deck"})
 
 
@@ -294,7 +312,13 @@ def _record(
         record_native_metrics(payload.native_metrics)
 
 
-def _new_builder(width: int, height: int, *, general_font_path: Path | None = None) -> IRBuilder:
+def _new_builder(
+    width: int,
+    height: int,
+    *,
+    general_font_path: Path | None = None,
+    general_eb_font_path: Path | None = None,
+) -> IRBuilder:
     # export_format is HARDCODED png: the route pins PNG (the card is RGBA with real
     # transparency), regardless of the global EXPORT_IMAGE_FORMAT.
     return IRBuilder(
@@ -304,12 +328,27 @@ def _new_builder(width: int, height: int, *, general_font_path: Path | None = No
         font_dir=str(FONT_DIR),
         default_font=DEFAULT_FONT,
         bold_font=DEFAULT_BOLD_FONT,
-        extra_fonts={_GENERAL_FONT_IR_NAME: str(general_font_path)} if general_font_path is not None else None,
+        extra_fonts=_general_extra_fonts(general_font_path, general_eb_font_path),
         export_format="png",
         jpg_quality=JPG_QUALITY,
         max_node_pixels=sys.maxsize,
         max_scene_bytes=sys.maxsize,
     )
+
+
+def _general_extra_fonts(general: Path | None, general_eb: Path | None) -> dict[str, str] | None:
+    """IR font names for the GeneralContentView DB face and, when deployed, the EB face."""
+
+    if general is None:
+        return None
+    fonts = {_GENERAL_FONT_IR_NAME: str(general)}
+    fonts[_GENERAL_EB_FONT_IR_NAME] = str(general_eb if general_eb is not None else general)
+    return fonts
+
+
+def _general_eb_font(renderer: Any) -> Path | None:
+    eb_font_path_for = getattr(renderer, "general_eb_font_path", None)
+    return eb_font_path_for() if callable(eb_font_path_for) else None
 
 
 class _SceneAssembler:
@@ -323,6 +362,7 @@ class _SceneAssembler:
         # RGBA raw 3-tuples plus A8 raw-buffer 6-tuples (capability 9) share the registry.
         self.mem_images: dict[str, tuple] = {}
         self._direct_layer: Image.Image | None = None
+        self._sprite_sheet_ref: str | None = None
 
     def _reserve_mem(self, byte_count: int) -> None:
         total = self.mem_bytes + max(0, int(byte_count))
@@ -363,12 +403,22 @@ class _SceneAssembler:
         from .gray_field import GrayField
 
         quads = tuple(quads)
-        if any(isinstance(quad, (DirectSdfAtlasQuad, DirectSdfFontQuad)) for quad in quads):
-            return self._emit_asset_sdf_quads(quads)
-        if any(not isinstance(quad.field, (GrayField, FloatField)) for quad in quads):
+        asset_types = (DirectSdfAtlasQuad, DirectSdfFontQuad, TMPSpriteQuad)
+        # Asset-backed glyphs may be mixed with field quads (TMP underline / highlight fields).
+        if any(
+            not isinstance(quad, asset_types) and not isinstance(getattr(quad, "field", None), (GrayField, FloatField))
+            for quad in quads
+        ):
             return False
-        self.flush_direct_layer()
+        if any(not isinstance(quad, asset_types) for quad in quads):
+            self.flush_direct_layer()
         for quad in quads:
+            if isinstance(quad, TMPSpriteQuad):
+                self._emit_sprite_quad(quad)
+                continue
+            if isinstance(quad, asset_types):
+                self._emit_asset_sdf_quad(quad)
+                continue
             field = quad.field
             pixels = field.pixels
             stride = field.width * (4 if isinstance(field, FloatField) else 1)
@@ -426,68 +476,97 @@ class _SceneAssembler:
 
         return True
 
-    def _emit_asset_sdf_quads(self, quads) -> bool:
-        """Atomically emit a text element only when every glyph is asset/font-backed."""
+    def embedded_sprite_ref(self, name: str) -> str:
+        """``mem:`` reference of a package-embedded general-prefab sprite (encoded PNG bytes)."""
 
-        if any(not isinstance(quad, (DirectSdfFontQuad, DirectSdfAtlasQuad)) for quad in quads):
-            return False
-        for quad in quads:
-            scalars = quad.scalars
-            underlay = None
-            if scalars.underlay is not None:
-                u = scalars.underlay
-                underlay = {
-                    "color": list(u.color),
-                    "scale": u.scale,
-                    "w": u.w,
-                    "shift": [u.shift_x, u.shift_y],
-                }
-            if isinstance(quad, DirectSdfFontQuad):
-                asset_path = _relative_asset_path(quad.font_path)
-                if asset_path is None:
-                    raise ValueError("custom profile TMP source font is outside the configured asset root")
-                resolved_path = (ASSETS_BASE_DIR / asset_path).resolve(strict=True)
-                font_name = f"custom_profile_sdf_{hashlib.sha256(str(resolved_path).encode()).hexdigest()[:16]}"
-                self.builder.register_extra_font(font_name, resolved_path)
-                self.builder.sdf_font_quad(
-                    font_name=font_name,
-                    codepoint=quad.codepoint,
-                    sample_size=quad.sample_size,
-                    bbox=quad.bbox,
-                    padding=quad.padding,
-                    crop_padding=quad.crop_padding,
-                    field_size=quad.field_size,
-                    spread=quad.spread,
-                    pos=(quad.left, quad.top),
-                    size=quad.size,
-                    affine=quad.affine,
-                    face_color=scalars.face_color,
-                    face_scale=scalars.face_scale,
-                    face_w=scalars.face_w,
-                    alpha=scalars.alpha,
-                    underlay=underlay,
-                )
-                continue
-            if isinstance(quad, DirectSdfAtlasQuad):
-                asset_path = _relative_asset_path(quad.atlas_path)
-                if asset_path is None:
-                    raise ValueError("custom profile TMP atlas is outside the configured asset root")
-                self.builder.sdf_atlas_quad(
-                    path=asset_path,
-                    atlas_size=quad.atlas_size,
-                    crop=quad.crop,
-                    field_size=quad.field_size,
-                    pos=(quad.left, quad.top),
-                    size=quad.size,
-                    affine=quad.affine,
-                    face_color=scalars.face_color,
-                    face_scale=scalars.face_scale,
-                    face_w=scalars.face_w,
-                    alpha=scalars.alpha,
-                    underlay=underlay,
-                )
-                continue
-        return True
+        key = f"embedded.general.{name}"
+        if key not in self.mem_images:
+            data = general_ui_sprite_png(name)
+            if data is None:
+                raise KeyError(f"no embedded general-prefab sprite: {name}")
+            self.mem_images[key] = data
+        return f"mem:{key}"
+
+    def _emit_sprite_quad(self, quad: TMPSpriteQuad) -> None:
+        """A TextMeshPro/Sprite quad: the EmojiOne sheet region, multiplied by the vertex colour."""
+
+        if self._sprite_sheet_ref is None:
+            width, height = TMP_SPRITE_SHEET_SIZE
+            self._reserve_mem(width * height * 4)
+            key = f"m{len(self.mem_images)}"
+            self.mem_images[key] = (width, height, tmp_sprite_sheet_rgba())
+            self._sprite_sheet_ref = f"mem:{key}"
+        if quad.color[3] == 0:
+            return
+        left, top, right, bottom = quad.source_rect
+        tint = None if quad.color == (255, 255, 255, 255) else image_tint(quad.color, "multiply")
+        with self.builder.transform(quad.affine()):
+            self.builder.image(
+                self._sprite_sheet_ref,
+                (0, 0),
+                (right - left, bottom - top),
+                source_rect=(left, top, right, bottom),
+                sampling="linear_mipmap",
+                tint=tint,
+            )
+
+    def _emit_asset_sdf_quad(self, quad) -> None:
+        """Emit one asset/font-backed glyph."""
+
+        scalars = quad.scalars
+        underlay = None
+        if scalars.underlay is not None:
+            u = scalars.underlay
+            underlay = {
+                "color": list(u.color),
+                "scale": u.scale,
+                "w": u.w,
+                "shift": [u.shift_x, u.shift_y],
+            }
+        if isinstance(quad, DirectSdfFontQuad):
+            asset_path = _relative_asset_path(quad.font_path)
+            if asset_path is None:
+                raise ValueError("custom profile TMP source font is outside the configured asset root")
+            resolved_path = (ASSETS_BASE_DIR / asset_path).resolve(strict=True)
+            font_name = f"custom_profile_sdf_{hashlib.sha256(str(resolved_path).encode()).hexdigest()[:16]}"
+            self.builder.register_extra_font(font_name, resolved_path)
+            self.builder.sdf_font_quad(
+                font_name=font_name,
+                codepoint=quad.codepoint,
+                sample_size=quad.sample_size,
+                bbox=quad.bbox,
+                padding=quad.padding,
+                crop_padding=quad.crop_padding,
+                field_size=quad.field_size,
+                spread=quad.spread,
+                pos=(quad.left, quad.top),
+                size=quad.size,
+                affine=quad.affine,
+                face_color=scalars.face_color,
+                face_scale=scalars.face_scale,
+                face_w=scalars.face_w,
+                alpha=scalars.alpha,
+                underlay=underlay,
+            )
+            return
+        if isinstance(quad, DirectSdfAtlasQuad):
+            asset_path = _relative_asset_path(quad.atlas_path)
+            if asset_path is None:
+                raise ValueError("custom profile TMP atlas is outside the configured asset root")
+            self.builder.sdf_atlas_quad(
+                path=asset_path,
+                atlas_size=quad.atlas_size,
+                crop=quad.crop,
+                field_size=quad.field_size,
+                pos=(quad.left, quad.top),
+                size=quad.size,
+                affine=quad.affine,
+                face_color=scalars.face_color,
+                face_scale=scalars.face_scale,
+                face_w=scalars.face_w,
+                alpha=scalars.alpha,
+                underlay=underlay,
+            )
 
     def emit_layer(self, layer: Image.Image, inputs: LayerTransformInputs, renderer: PNGRenderer) -> None:
         from src.sekai.base.paint_types import RasterResample
@@ -566,7 +645,7 @@ def _direct_text_quads(renderer: PNGRenderer, content: Any, max_field_bytes: int
         return None
     if renderer.text_layout != "tmp" or renderer.tmp_text_render_mode != "sdf":
         return None
-    if not renderer.is_decorative_text_item(content.item):
+    if not (getattr(renderer, "tmp_direct_rich_text", False) or renderer.is_decorative_text_item(content.item)):
         return None
     try:
         return renderer.prepare_direct_sdf_quads(content.item, content.object_data, max_field_bytes=max_field_bytes)
@@ -598,7 +677,7 @@ def _is_direct_text_candidate(renderer: PNGRenderer, content: Any) -> bool:
         and renderer.tmp_decorative_direct_raster
         and renderer.text_layout == "tmp"
         and renderer.tmp_text_render_mode == "sdf"
-        and renderer.is_decorative_text_item(content.item)
+        and (getattr(renderer, "tmp_direct_rich_text", False) or renderer.is_decorative_text_item(content.item))
     )
 
 
@@ -659,8 +738,14 @@ def _emit_native_sdf_tmp_text(
     sx = float(scale.get("x") or 1.0)
     sy = float(scale.get("y") or sx or 1.0)
     psx, psy = renderer.position_scale_x, renderer.position_scale_y
-    if not all(math.isfinite(v) and v > 0 for v in (sx, sy, psx, psy)):
+    if not all(math.isfinite(v) and v != 0 for v in (sx, sy)) or not all(
+        math.isfinite(v) and v > 0 for v in (psx, psy)
+    ):
         return False
+    # A negative object scale mirrors the text about its pivot, as Unity draws a negative
+    # localScale. The layer is resized by the magnitude; the placing subscene flips it.
+    mirror = (-1.0 if sx < 0 else 1.0, -1.0 if sy < 0 else 1.0)
+    sx, sy = abs(sx), abs(sy)
     object_size = (max(1, round(natural[0] * sx)), max(1, round(natural[1] * sy)))
     final_size = (max(1, round(object_size[0] * psx)), max(1, round(object_size[1] * psy)))
     pivot = ((layer.layout.pivot[0] - left) * sx * psx, (layer.layout.pivot[1] - top) * sy * psy)
@@ -679,16 +764,19 @@ def _emit_native_sdf_tmp_text(
                     if not scene.emit_sdf_quads(layer.glyphs):
                         raise ValueError("native text requires neutral glyph fields")
 
-    if abs(angle % 360.0) < _ANGLE_EPS:
+    if abs(angle % 360.0) < _ANGLE_EPS and mirror == (1.0, 1.0):
         emit((round(ax - pivot[0]), round(ay - pivot[1])))
     else:
+        # The subscene turns and flips about its centre, so its anchor is the pivot plus
+        # R(angle) * F(mirror) * (centre - pivot).
         theta = math.radians(angle)
         c, v = math.cos(theta), math.sin(theta)
-        dx, dy = final_size[0] / 2.0 - pivot[0], final_size[1] / 2.0 - pivot[1]
+        dx = mirror[0] * (final_size[0] / 2.0 - pivot[0])
+        dy = mirror[1] * (final_size[1] / 2.0 - pivot[1])
         with scene.builder.unity_subscene(
             size=final_size,
             anchor=(ax + c * dx - v * dy, ay + v * dx + c * dy),
-            object_scale=(1.0, 1.0),
+            object_scale=mirror,
             post_scale=(1.0, 1.0),
             rotation=angle,
         ):
@@ -750,11 +838,19 @@ def _header_only_asset_ref(path, asset_path: str) -> AssetImageRef:
 class _NativeGeneralTextMetrics:
     """Strict Skia font metrics used by the renderer-neutral General prefab builder."""
 
-    def __init__(self, measure, font_path: Path, expected_font_name: str = "FOT-RodinNTLGPro-DB") -> None:
+    def __init__(
+        self,
+        measure,
+        font_path: Path,
+        expected_font_name: str = "FOT-RodinNTLGPro-DB",
+        eb_font_path: Path | None = None,
+    ) -> None:
         self._measure_batch = measure
         self.font_path = font_path
         self.expected_font_name = expected_font_name
-        self._cache: dict[tuple[str, int], dict[str, Any]] = {}
+        # Titles, tabs and tags use the EB face; without a deployed EB font they fall back to DB.
+        self.eb_font_path = eb_font_path or font_path
+        self._cache: dict[tuple[str, str, float], dict[str, Any]] = {}
 
     @classmethod
     def create(
@@ -762,6 +858,7 @@ class _NativeGeneralTextMetrics:
         font_path: Path | None,
         *,
         expected_font_name: str = "FOT-RodinNTLGPro-DB",
+        eb_font_path: Path | None = None,
     ) -> _NativeGeneralTextMetrics | None:
         if font_path is None:
             return None
@@ -776,20 +873,36 @@ class _NativeGeneralTextMetrics:
         capability = int(getattr(native, "TEXT_METRICS_CAPABILITY", 0) or 0)
         if capability < _REQUIRED_NATIVE_TEXT_METRICS_CAPABILITY or not callable(measure):
             return None
-        return cls(measure, resolved, expected_font_name)
+        resolved_eb = None
+        if eb_font_path is not None:
+            try:
+                resolved_eb = eb_font_path.resolve(strict=True)
+            except OSError:
+                resolved_eb = None
+        return cls(measure, resolved, expected_font_name, resolved_eb)
 
-    def measure(self, text: str, font: GeneralFontRef, size: int) -> dict[str, Any]:
-        if font.name != self.expected_font_name:
-            raise ValueError(f"unsupported native General prefab font: {font.name}")
-        key = (str(text), int(size))
+    def font_file(self, font: GeneralFontRef) -> Path:
+        if font.name == self.expected_font_name:
+            return self.font_path
+        if font.name == GENERAL_FONT_EB.name:
+            return self.eb_font_path
+        raise ValueError(f"unsupported native General prefab font: {font.name}")
+
+    @staticmethod
+    def font_ir_name(font: GeneralFontRef) -> str:
+        return _GENERAL_EB_FONT_IR_NAME if font.name == GENERAL_FONT_EB.name else _GENERAL_FONT_IR_NAME
+
+    def measure(self, text: str, font: GeneralFontRef, size: float) -> dict[str, Any]:
+        font_path = self.font_file(font)
+        key = (str(font_path), str(text), float(size))
         cached = self._cache.get(key)
         if cached is not None:
             return cached
         results = list(
             self._measure_batch(
-                str(self.font_path.parent),
-                str(self.font_path),
-                [(key[0], float(key[1]))],
+                str(font_path.parent),
+                str(font_path),
+                [(key[1], key[2])],
             )
         )
         if len(results) != 1:
@@ -812,16 +925,19 @@ class _NativeGeneralTextMetrics:
         self,
         text: str,
         font: GeneralFontRef,
-        size: int,
+        size: float,
     ) -> tuple[float, float, float, float]:
         return self.measure(text, font, size)["pillow_bbox"]
+
+    def text_advance(self, text: str, font: GeneralFontRef, size: float) -> float:
+        return float(self.measure(text, font, size)["advance"])
 
     def anchor_placement(
         self,
         *,
         text: str,
         pos: tuple[float, float],
-        size: int,
+        size: float,
         anchor: str | None,
         font: GeneralFontRef = GeneralFontRef(),
     ) -> tuple[str, float]:
@@ -849,6 +965,23 @@ class _NativeGeneralTextMetrics:
             anchor=op.anchor,
             font=op.font,
         )
+
+
+def _png_bytes_size(data: bytes) -> tuple[int, int] | None:
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def _png_header_size(path: Path) -> tuple[int, int] | None:
+    """Width/height from a PNG IHDR without decoding pixels (None for anything else)."""
+
+    try:
+        with path.open("rb") as handle:
+            size = _png_bytes_size(handle.read(24))
+    except OSError:
+        return None
+    return size if size is not None and size[0] > 0 and size[1] > 0 else None
 
 
 def _existing_native_asset(path: Any) -> tuple[str, str | None]:
@@ -918,7 +1051,7 @@ def _emit_native_card_general(renderer: PNGRenderer, content: Any, scene: _Scene
     file_name = _native_card_general_name(renderer, content)
     if file_name is None:
         return None
-    metrics = _NativeGeneralTextMetrics.create(renderer.general_font_path())
+    metrics = _NativeGeneralTextMetrics.create(renderer.general_font_path(), eb_font_path=_general_eb_font(renderer))
     prepared_cards = (
         _prepare_native_leader_card(renderer, metrics)
         if file_name == "LeaderCard"
@@ -954,7 +1087,7 @@ def _emit_native_card_member(renderer: PNGRenderer, content: Any, scene: _SceneA
     display_list = display_list_for(content.item)
     if display_list is None or display_list.render_size is not None:
         return False
-    metrics = _NativeGeneralTextMetrics.create(font_path_for())
+    metrics = _NativeGeneralTextMetrics.create(font_path_for(), eb_font_path=_general_eb_font(renderer))
     prepared = _prepare_native_card_display_list(display_list, metrics)
     if prepared is None:
         return False
@@ -962,7 +1095,7 @@ def _emit_native_card_member(renderer: PNGRenderer, content: Any, scene: _SceneA
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x") or 1.0)
     sy = float(scale.get("y") or sx or 1.0)
-    if not all(math.isfinite(value) and value > 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return False
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     with scene.builder.unity_subscene(
@@ -993,7 +1126,7 @@ def _emit_native_general(renderer: PNGRenderer, content: Any, scene: _SceneAssem
     file_name = str(resource.get("fileName", "") or "")
     if file_name not in _NATIVE_GENERAL_PREFABS:
         return None
-    metrics = _NativeGeneralTextMetrics.create(font_path_for())
+    metrics = _NativeGeneralTextMetrics.create(font_path_for(), eb_font_path=_general_eb_font(renderer))
     if metrics is None:
         return None
 
@@ -1007,15 +1140,34 @@ def _emit_native_general(renderer: PNGRenderer, content: Any, scene: _SceneAssem
     if transform is None:
         return None
     sx, sy, angle = transform
+    surface_size, inset = _centered_surface(display_list.size)
     with scene.builder.unity_subscene(
-        size=display_list.size,
+        size=surface_size,
         anchor=renderer.unity_point(content.object_data.get("position", {})),
         object_scale=(sx, sy),
         post_scale=(renderer.position_scale_x, renderer.position_scale_y),
         rotation=angle,
     ):
-        _emit_native_general_ops(scene, prepared, display_list.ops)
+        if inset == (0.0, 0.0):
+            _emit_native_general_ops(scene, prepared, display_list.ops)
+        else:
+            with scene.builder.group(offset=inset):
+                _emit_native_general_ops(scene, prepared, display_list.ops)
     return "native"
+
+
+def _centered_surface(size: tuple[float, float]) -> tuple[tuple[int, int], tuple[float, float]]:
+    """Whole-pixel subscene for a fractional prefab rect (e.g. 638x190.5), same centre.
+
+    The subscene is anchored at its centre (pivot 0.5), so a fractional prefab is drawn inset
+    into the next even-sized surface instead of being cut to an integer size.
+    """
+
+    width, height = (float(value) for value in size)
+    if width.is_integer() and height.is_integer():
+        return (int(width), int(height)), (0.0, 0.0)
+    padded = (2 * math.ceil(width / 2.0), 2 * math.ceil(height / 2.0))
+    return padded, ((padded[0] - width) / 2.0, (padded[1] - height) / 2.0)
 
 
 def _native_honor_sources(
@@ -1221,10 +1373,20 @@ def _emit_native_honor_deck(renderer: PNGRenderer, content: Any, scene: _SceneAs
     background_asset = _relative_asset_path(background_path) if background_path is not None else None
     if background_path is not None and background_asset is None:
         return None
+    placeholders: list[tuple[Any, str]] = []
+    for empty in plan.empty_slots:
+        resolved, ref = _resolve_native_general_sprite(
+            renderer,
+            GeneralSpriteOp(empty.sprite_name, empty.target_rect, resource_policy="optional"),
+        )
+        if not resolved:
+            return None
+        if ref is not None:
+            placeholders.append((empty, ref))
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x") or 1.0)
     sy = float(scale.get("y") or sx or 1.0)
-    if not all(math.isfinite(value) and value > 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return None
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     size = plan.natural_size
@@ -1246,6 +1408,17 @@ def _emit_native_honor_deck(renderer: PNGRenderer, content: Any, scene: _SceneAs
                 ),
                 border=plan.panel.sliced_border,
                 tint=image_tint(unity_tint_rgba(plan.panel.tint), "recolor"),
+            )
+        for empty, ref in placeholders:
+            if ref.startswith(_EMBEDDED_GENERAL_SPRITE):
+                ref = scene.embedded_sprite_ref(ref.removeprefix(_EMBEDDED_GENERAL_SPRITE))
+            left, top, right, bottom = empty.target_rect
+            scene.builder.sliced_image(
+                path=ref,
+                pos=(left, top),
+                size=(right - left, bottom - top),
+                border=empty.sliced_border,
+                tint=image_tint(unity_tint_rgba(empty.tint), "recolor"),
             )
         for badge, (left, top, width, height), slot_index in slots:
             with scene.builder.unity_subscene(
@@ -1293,16 +1466,73 @@ def _emit_native_asset_image(renderer: PNGRenderer, content: Any, scene: _SceneA
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x", 1.0))
     sy = float(scale.get("y", sx))
-    if not all(math.isfinite(value) and value > 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return False
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
+    if content.kind == "collection" and _is_can_badge(renderer, content):
+        return _emit_native_can_badge(renderer, content, scene, path, asset_path, (sx, sy), angle)
+    tint, alpha = None, 1.0
+    if content.kind == "user_interface_icon":
+        color, alpha = renderer.user_interface_icon_tint(content.item)
+        tint = image_tint(color, "multiply")
     scene.builder.unity_image(
         path=asset_path,
         anchor=renderer.unity_point(content.object_data.get("position", {})),
         object_scale=(sx, sy),
         post_scale=(renderer.position_scale_x, renderer.position_scale_y),
         rotation=angle,
+        alpha=alpha,
+        tint=tint,
     )
+    return True
+
+
+def _is_can_badge(renderer: PNGRenderer, content: Any) -> bool:
+    resource = renderer.image_resource_for("collection", content.item)
+    return str(resource.get("customProfileResourceCollectionType", "") or "") == "can_badge"
+
+
+def _emit_native_can_badge(
+    renderer: PNGRenderer,
+    content: Any,
+    scene: _SceneAssembler,
+    path: Path,
+    asset_path: str,
+    object_scale: tuple[float, float],
+    angle: float,
+) -> bool:
+    """Can badge with its ``Sekai/Sprites/Badge`` material at rest (see badge_lighting).
+
+    Inside the natural-size subscene: an opaque black plate, the badge times 0.96, the resting
+    specular added with ``plus``, then the badge's own alpha masks the group. Straight RGB is
+    ``0.96 * rgb + specular`` wherever the badge is opaque (its anti-aliased rim is slightly
+    darker than the shader's, by ``0.96 * rgb * (1 - alpha)``).
+    """
+
+    size = _png_header_size(path)
+    if size is None:
+        return False
+    key = "embedded.badge.specular_rest"
+    if key not in scene.mem_images:
+        scene.mem_images[key] = badge_specular_png()
+    diffuse = round(255 * BADGE_DIFFUSE_SCALE)
+    with scene.builder.unity_subscene(
+        size=size,
+        anchor=renderer.unity_point(content.object_data.get("position", {})),
+        object_scale=object_scale,
+        post_scale=(renderer.position_scale_x, renderer.position_scale_y),
+        rotation=angle,
+    ):
+        with scene.builder.group(size=size, mask=asset_path):
+            scene.builder.rect((0, 0), size, fill=(0, 0, 0, 255))
+            scene.builder.image(
+                asset_path,
+                (0, 0),
+                size,
+                sampling="linear",
+                tint=image_tint((diffuse, diffuse, diffuse, 255), "multiply"),
+            )
+            scene.builder.image(f"mem:{key}", (0, 0), size, sampling="linear", blend="plus")
     return True
 
 
@@ -1330,7 +1560,7 @@ def _emit_native_shape(renderer: PNGRenderer, content: Any, scene: _SceneAssembl
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x", 1.0))
     sy = float(scale.get("y", sx))
-    if not all(math.isfinite(value) and value > 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return False
     outline_size = max(0.0, min(1.0, float(content.item.get("outlineSize", 0.0) or 0.0)))
     outer_fill_ratio = max(
@@ -1347,8 +1577,8 @@ def _emit_native_shape(renderer: PNGRenderer, content: Any, scene: _SceneAssembl
         -1.0,
         min(1.0, outline_size * renderer.shape_sdf_ratio_scale * renderer.shape_sdf_face_factor),
     )
-    fill_color = renderer.colors.get(int(content.item.get("colorId", 0)), "#ffffff")
-    outline_color = renderer.colors.get(int(content.item.get("outlineColorId", 0)), "#ffffff")
+    fill_color = renderer.master_color(content.item.get("colorId"))
+    outline_color = renderer.master_color(content.item.get("outlineColorId"))
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     scene.builder.sdf_shape(
         path=asset_path,
@@ -1358,14 +1588,25 @@ def _emit_native_shape(renderer: PNGRenderer, content: Any, scene: _SceneAssembl
         rotation=angle,
         field_channel="alpha" if renderer.shape_sdf_source == "alpha" else "red",
         fill_color=hex_to_rgba(fill_color, 1.0)[:3],
-        fill_alpha=float(content.item.get("alpha", 1.0)),
+        fill_alpha=data_alpha(content.item, "alpha"),
         outline_color=hex_to_rgba(outline_color, 1.0)[:3],
-        outline_alpha=float(content.item.get("outlineAlpha", 0.0) or 0.0),
+        outline_alpha=data_alpha(content.item, "outlineAlpha"),
         outer_fill_ratio=outer_fill_ratio,
         face_dilate=face_dilate,
         softness=max(0.0, renderer.shape_sdf_softness),
     )
     return True
+
+
+_CARD_VIEW_GRAPHIC = "card_view.graphic"
+_CARD_VIEW_STENCIL = "card_view.stencil"
+CARD_VIEW_MEM_KEYS = frozenset({_CARD_VIEW_GRAPHIC, _CARD_VIEW_STENCIL})
+
+
+def element_mem_images(mem_images: dict[str, Any]) -> dict[str, Any]:
+    """``mem_images`` without the constant ProfileCardView mask frame (see card_view_mask)."""
+
+    return {key: value for key, value in mem_images.items() if key not in CARD_VIEW_MEM_KEYS}
 
 
 def _build_scene(
@@ -1375,11 +1616,28 @@ def _build_scene(
     canvas_size = (int(PROFILE_RENDER_VIEW_W), int(PROFILE_RENDER_VIEW_H))
     general_font_path_for = getattr(renderer, "general_font_path", None)
     general_font_path = general_font_path_for() if callable(general_font_path_for) else None
-    builder = _new_builder(*canvas_size, general_font_path=general_font_path)
-    # render_card starts from an OPAQUE WHITE base (Image.new(..., (255, 255, 255, 255))), not a
-    # transparent canvas — the story background does not always cover the outermost pixels.
-    builder.rect((0, 0), canvas_size, fill=(255, 255, 255, 255))
+    general_eb_font_path_for = getattr(renderer, "general_eb_font_path", None)
+    general_eb_font_path = general_eb_font_path_for() if callable(general_eb_font_path_for) else None
+    builder = _new_builder(
+        *canvas_size,
+        general_font_path=general_font_path,
+        general_eb_font_path=general_eb_font_path,
+    )
+    # ProfileCardView (see card_view_mask): the white sliced-r20 mask graphic is the base every
+    # element is drawn on, and the whole card, base included, is clipped by its hard stencil —
+    # the same order as render_card (graphic, elements, then the stencil multiply).
     scene = _SceneAssembler(builder, canvas_size, sys.maxsize)
+    card_view_scale_for = getattr(renderer, "card_view_scale", None)
+    card_view_scale = (
+        card_view_scale_for()
+        if callable(card_view_scale_for)
+        else (canvas_size[0] / PROFILE_CARD_VIEW_W, canvas_size[1] / PROFILE_CARD_VIEW_H)
+    )
+    graphic_png, stencil_png = card_view_mask_pngs(canvas_size, card_view_scale)
+    scene.mem_images[_CARD_VIEW_GRAPHIC] = graphic_png
+    scene.mem_images[_CARD_VIEW_STENCIL] = stencil_png
+    builder.push_group((0, 0), canvas_size, mask=f"mem:{_CARD_VIEW_STENCIL}")
+    builder.image(f"mem:{_CARD_VIEW_GRAPHIC}", (0, 0), canvas_size, sampling="nearest")
     card_ref = renderer.native_card_ref(card)
     contents = renderer.build_native_contents(card)
     report = CustomProfileSceneReport(elements_total=len(contents))
@@ -1470,7 +1728,9 @@ def _build_scene(
         renderer.record_native_audit(card_ref, content, status, None)
         report.observe(content, status)
     scene.flush_direct_layer()
-    report.mem_images = len(scene.mem_images)
+    builder.pop_group()
+    # The two constant card-view frame PNGs are not element rasters.
+    report.mem_images = len(element_mem_images(scene.mem_images))
     report.mem_bytes = scene.mem_bytes
 
     ir_json = json.dumps(builder.build(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -1894,10 +2154,11 @@ def _emit_native_honor_deck_contents(
 
 
 def _native_content_transform(renderer: PNGRenderer, content: Any) -> tuple[float, float, float] | None:
+    # The scales keep their sign: UnityImage/UnitySubscene mirror a negative axis about the pivot.
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x") or 1.0)
     sy = float(scale.get("y") or sx or 1.0)
-    if not all(math.isfinite(value) and value > 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return None
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     return sx, sy, angle
@@ -1958,7 +2219,7 @@ def _emit_native_honor_badge(
     scale = content.object_data.get("scale") or {}
     sx = float(scale.get("x", 1.0))
     sy = float(scale.get("y", sx))
-    if not all(math.isfinite(value) and value > 0.0 for value in (sx, sy)):
+    if not all(math.isfinite(value) and abs(value) > 0.0 for value in (sx, sy)):
         return False
     angle = renderer.rotation_sign * unity_rotation_degrees(content.object_data.get("rotation", {}))
     with scene.builder.unity_subscene(
@@ -2085,12 +2346,18 @@ def _emit_native_general_sprite(
         if op.fallback is not None:
             _emit_native_general_rounded_rect(scene, op.fallback)
         return
-    pos, size = _general_op_geometry(op.rect)
+    if asset_path.startswith(_EMBEDDED_GENERAL_SPRITE):
+        asset_path = scene.embedded_sprite_ref(asset_path.removeprefix(_EMBEDDED_GENERAL_SPRITE))
+    # Unity places UI graphics at their exact (fractional) RectTransform rects and samples
+    # atlas sprites bilinearly.
+    left, top, right, bottom = op.rect
+    pos, size = (left, top), (max(0.0, right - left), max(0.0, bottom - top))
     tint = image_tint(unity_tint_rgba(op.tint), "recolor") if op.tint is not None else None
     if op.sliced_border is not None:
         scene.builder.sliced_image(path=asset_path, pos=pos, size=size, border=op.sliced_border, tint=tint)
         return
-    scene.builder.image(asset_path, pos, size, sampling=_GENERAL_SAMPLING_MAP[op.sampling], tint=tint)
+    sampling = "nearest" if op.sampling == "nearest" else "linear"
+    scene.builder.image(asset_path, pos, size, sampling=sampling, tint=tint)
 
 
 def _emit_native_general_text(
@@ -2107,7 +2374,8 @@ def _emit_native_general_text(
         align=align,
         baseline="alphabetic",
         fill=op.fill,
-        font_name=_GENERAL_FONT_IR_NAME,
+        letter_spacing=float(op.letter_spacing),
+        font_name=_NativeGeneralTextMetrics.font_ir_name(op.font),
     )
 
 
@@ -2197,6 +2465,8 @@ def _resolve_native_general_sprite_choice(
 def _resolve_native_general_sprite(renderer: PNGRenderer, op: GeneralSpriteOp) -> tuple[bool, str | None]:
     path = renderer.unity_ui_sprite_path(op.name)
     if path is None:
+        if general_ui_sprite_png(op.name) is not None:
+            return True, f"{_EMBEDDED_GENERAL_SPRITE}{op.name}"
         return op.resource_policy != "required", None
     asset_path = _relative_asset_path(path)
     return asset_path is not None, asset_path
@@ -2224,25 +2494,12 @@ def _build_native_general_display_list(
         asset_paths=_native_general_asset_paths(renderer, file_name),
         music_difficulties=GENERAL_MUSIC_DIFFICULTIES,
         story_favorite_resources=renderer.story_favorite_resources,
+        total_power_limit=renderer.current_event_total_power_limit(),
     )
 
 
 def _native_general_labels(renderer: PNGRenderer) -> dict[str, str]:
-    return {
-        "comment_title": renderer.general_text("comment_title"),
-        "total_power": renderer.general_text("total_power"),
-        "multi_live_title": renderer.general_text("multi_live_title"),
-        "multi_live_count_suffix": renderer.general_text("multi_live_count_suffix"),
-        "challenge_live_title": renderer.general_text("challenge_live_title"),
-        "challenge_live_solo": renderer.general_text("challenge_live_solo"),
-        "character_rank_tab": renderer.general_text("character_rank_tab"),
-        "challenge_stage_tab": renderer.general_text("challenge_stage_tab"),
-        "music_clear": renderer.general_text("music_clear"),
-        "music_full_combo": renderer.general_text("music_full_combo"),
-        "music_all_perfect": renderer.general_text("music_all_perfect"),
-        "story_favorite_title": renderer.general_text("story_favorite_title"),
-        "not_set": renderer.general_text("not_set"),
-    }
+    return renderer.general_labels()
 
 
 def _native_general_asset_paths(renderer: PNGRenderer, file_name: str) -> dict[str, Path | None]:
@@ -2384,7 +2641,15 @@ def _emit_prepared_card_sprite(
     asset_path = prepared.asset_paths.get(id(op))
     if asset_path is None:
         return
-    left, top, right, bottom = op.rect
+    if asset_path.startswith(f"mem:{_EMBEDDED_CARD_SPRITE}") and op.resource.embedded_png is not None:
+        scene.mem_images.setdefault(asset_path.removeprefix("mem:"), op.resource.embedded_png)
+        source_size = _png_bytes_size(op.resource.embedded_png)
+    else:
+        source_size = _png_header_size(ASSETS_BASE_DIR / asset_path)
+    rect = op.rect
+    if op.preserve_aspect_pivot is not None and source_size:
+        rect = unity_preserve_aspect_rect(rect, source_size, op.preserve_aspect_pivot)
+    left, top, right, bottom = rect
     scene.builder.image(
         asset_path,
         (round(left), round(top)),
@@ -2453,6 +2718,7 @@ def _emit_prepared_card_cover_art(
         fit="cover",
         sampling=_CARD_SAMPLING_MAP[op.sampling],
         blend=op.blend,
+        source_rect=op.source_rect,
     )
 
 
@@ -2505,6 +2771,9 @@ def _prepare_native_card_sprite(op: CardSpriteOp, asset_paths: dict[int, str]) -
     status, asset_path = _existing_native_asset(op.resource.path)
     if status == "outside":
         return False
+    if status != "ready" and op.resource.embedded_png is not None:
+        asset_paths[id(op)] = f"mem:{_EMBEDDED_CARD_SPRITE}{op.resource.name}"
+        return True
     if status != "ready":
         fallback_status, asset_path = _existing_native_asset(op.resource.fallback_path)
         if fallback_status == "outside":

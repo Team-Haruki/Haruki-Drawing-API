@@ -95,8 +95,14 @@ def test_synthetic_tmp_scene_is_native_and_preserves_reference_placement(
     assert report.missing_elements == 0
     actual = Image.open(BytesIO(result["image_bytes"])).convert("RGBA")
     assert actual.size == expected.size
-    white = Image.new("RGB", actual.size, "white")
-    bounds = [ImageChops.difference(im.convert("RGB"), white).getbbox() for im in (actual, expected)]
+    white = Image.new("RGBA", actual.size, "white")
+    # Flattened over white: the card's rounded mask corners are transparent in both outputs.
+    bounds = [
+        ImageChops.difference(
+            Image.alpha_composite(white, im.convert("RGBA")).convert("RGB"), white.convert("RGB")
+        ).getbbox()
+        for im in (actual, expected)
+    ]
     assert all(bounds)
     assert max(abs(a - b) for a, b in zip(*bounds, strict=True)) <= 2
     diff = np.abs(np.asarray(actual).astype(int) - np.asarray(expected).astype(int))
@@ -170,8 +176,14 @@ def test_synthetic_asset_layers_keep_native_placement_and_alpha(tmp_path, monkey
     assert report.native_elements == 1
     assert report.missing_elements == 0
     actual = Image.open(BytesIO(result["image_bytes"])).convert("RGBA")
-    white = Image.new("RGB", actual.size, "white")
-    bounds = [ImageChops.difference(im.convert("RGB"), white).getbbox() for im in (actual, expected)]
+    white = Image.new("RGBA", actual.size, "white")
+    # Flattened over white: the card's rounded mask corners are transparent in both outputs.
+    bounds = [
+        ImageChops.difference(
+            Image.alpha_composite(white, im.convert("RGBA")).convert("RGB"), white.convert("RGB")
+        ).getbbox()
+        for im in (actual, expected)
+    ]
     assert all(bounds)
     assert max(abs(a - b) for a, b in zip(*bounds, strict=True)) <= 2
     assert np.abs(np.asarray(actual).astype(int) - np.asarray(expected).astype(int)).mean() < 0.25

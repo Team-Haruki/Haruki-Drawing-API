@@ -20,7 +20,9 @@ from src.core.pillow_telemetry import (
 )
 from src.sekai.profile.custom_profile.general_prefab import (
     GeneralAssetImageOp,
-    GeneralRoundedRectOp,
+    GeneralSpriteOp,
+    GeneralTextOp,
+    GeneralViewportOp,
     PillowGeneralPrefabAdapter,
     build_general_prefab_display_list,
     story_favorite_asset_key,
@@ -28,7 +30,6 @@ from src.sekai.profile.custom_profile.general_prefab import (
 from src.sekai.profile.custom_profile.renderer import (
     GENERAL_NATIVE_SIZES,
     GENERAL_PREFAB_PALETTE,
-    GENERAL_TEMPLATE_TEXT,
     PROFILE_RENDER_VIEW_H,
     PROFILE_RENDER_VIEW_W,
     NativeContent,
@@ -89,56 +90,40 @@ def _make_renderer(
     )
 
 
-def _legacy_story_favorite(renderer: PNGRenderer) -> Image.Image | None:
-    """Frozen wrapper for the pre-display-list Pillow composer."""
-
-    stories = renderer.profile_context.get("userStoryFavorites") or []
-    if not isinstance(stories, list):
-        return None
-    size = GENERAL_NATIVE_SIZES["StoryFavorite"]
-    image = Image.new("RGBA", size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    renderer.draw_story_favorite_header(image)
-    if not stories:
-        draw.text(
-            (size[0] / 2, size[1] / 2),
-            renderer.general_text("not_set"),
-            font=renderer.general_font(22),
-            fill=GENERAL_TEMPLATE_TEXT,
-            anchor="mm",
-        )
-        return image
-    ordered_stories = renderer.ordered_story_favorites(stories)
-    card_width, card_height = 403, 172
-    gap_x, gap_y = 24, 20
-    start_x, start_y = 25, 92
-    for index, story in enumerate(ordered_stories):
-        column = index % 2
-        row = index // 2
-        left = start_x + column * (card_width + gap_x)
-        top = start_y + row * (card_height + gap_y)
-        renderer.draw_story_favorite_cell(
-            image,
-            story,
-            (left, top, left + card_width, top + card_height),
-        )
-    if len(ordered_stories) > 8:
-        renderer.draw_general_vertical_scrollbar(image, (size[0] - 23, 92, size[0] - 17, size[1] - 25))
-    return image
+def _story_display_list(renderer: PNGRenderer, stories: list[object]):
+    adapter = PillowGeneralPrefabAdapter(renderer.general_font, renderer.paste_unity_sprite, renderer.open_rgba)
+    return build_general_prefab_display_list(
+        "StoryFavorite",
+        size=GENERAL_NATIVE_SIZES["StoryFavorite"],
+        profile_context=renderer.profile_context,
+        labels=renderer.general_labels(),
+        metrics=adapter,
+        palette=GENERAL_PREFAB_PALETTE,
+        asset_paths={
+            story_favorite_asset_key(story): renderer.story_favorite_image_path(story)
+            for story in stories
+            if isinstance(story, dict)
+        },
+        story_favorite_resources=renderer.story_favorite_resources,
+    )
 
 
-def test_story_favorite_shared_display_list_matches_empty_legacy_composer(tmp_path: Path) -> None:
+def test_story_favorite_empty_list_draws_header_and_empty_text(tmp_path: Path) -> None:
     renderer = _make_renderer(tmp_path, stories=[])
 
-    expected = _legacy_story_favorite(renderer)
-    actual = renderer.render_general_story_favorite()
+    display_list = _story_display_list(renderer, [])
+    image = renderer.render_general_story_favorite()
 
-    assert expected is not None
-    assert actual is not None
-    assert actual.tobytes() == expected.tobytes()
+    assert display_list is not None
+    texts = [op.text for op in display_list.ops if isinstance(op, GeneralTextOp)]
+    assert texts == [renderer.general_text("story_favorite_title"), renderer.general_text("not_set")]
+    line = next(op for op in display_list.ops if isinstance(op, GeneralSpriteOp))
+    assert line.rect == (40.0, 64.0, 868.8, 68.0)
+    assert image is not None
+    assert image.size == (909, 813)
 
 
-def test_story_favorite_shared_display_list_matches_banner_fallback_and_scroll(tmp_path: Path) -> None:
+def test_story_favorite_list_view_cells_fallback_and_scrollbar(tmp_path: Path) -> None:
     banner = tmp_path / "asset" / "cn-assets" / "startapp" / "event_story" / "banner.png"
     _write_pattern(banner, (97, 53), 17)
     stories: list[object] = [
@@ -152,15 +137,26 @@ def test_story_favorite_shared_display_list_matches_banner_fallback_and_scroll(t
     }
     renderer = _make_renderer(tmp_path, stories=stories, story_resources=story_resources)
 
-    expected = _legacy_story_favorite(renderer)
-    actual = renderer.render_general_story_favorite()
+    display_list = _story_display_list(renderer, stories)
 
-    assert expected is not None
-    assert actual is not None
-    assert actual.tobytes() == expected.tobytes()
+    assert display_list is not None
+    viewport = next(op for op in display_list.ops if isinstance(op, GeneralViewportOp))
+    assert viewport.offset == (25.0, 66.95)
+    assert viewport.viewport_size == (859, 746)
+    banner_op = viewport.children[0]
+    assert isinstance(banner_op, GeneralAssetImageOp)
+    assert banner_op.rect == pytest.approx((15.0, 33.0, 418.0, 205.0))
+    # Second cell (no banner): the neutral plate in the right column with the cloud title.
+    plate = viewport.children[1]
+    assert isinstance(plate, GeneralSpriteOp)
+    assert plate.rect == pytest.approx((442.0, 33.0, 845.0, 205.0))
+    assert any(isinstance(op, GeneralTextOp) and op.text == "Cloud title without a banner" for op in viewport.children)
+    # Nine stories = five rows (904 px of list content) > the 696 px viewport: the scrollbar shows.
+    assert [op.name for op in display_list.ops[-2:]] == ["bg_base_round_vertical_h6_wh", "bg_base_round_vertical_h8_wh"]
+    assert renderer.render_general_story_favorite() is not None
 
 
-def test_story_favorite_banner_dependency_is_required_and_describes_exact_composition(tmp_path: Path) -> None:
+def test_story_favorite_banner_cell_is_the_stretched_banner(tmp_path: Path) -> None:
     banner = tmp_path / "asset" / "cn-assets" / "startapp" / "event_story" / "banner.png"
     _write_pattern(banner, (97, 53), 23)
     story = {"shareNo": 1, "storyType": "event_story", "storyId": 10}
@@ -169,34 +165,22 @@ def test_story_favorite_banner_dependency_is_required_and_describes_exact_compos
         stories=[story],
         story_resources={"event_story:10": {"title": "Banner", "imagePath": banner.as_posix()}},
     )
-    adapter = PillowGeneralPrefabAdapter(renderer.general_font, renderer.paste_unity_sprite, renderer.open_rgba)
 
-    display_list = build_general_prefab_display_list(
-        "StoryFavorite",
-        size=GENERAL_NATIVE_SIZES["StoryFavorite"],
-        profile_context=renderer.profile_context,
-        labels={
-            "story_favorite_title": renderer.general_text("story_favorite_title"),
-            "not_set": renderer.general_text("not_set"),
-        },
-        metrics=adapter,
-        palette=GENERAL_PREFAB_PALETTE,
-        asset_paths={story_favorite_asset_key(story): renderer.story_favorite_image_path(story)},
-        story_favorite_resources=renderer.story_favorite_resources,
-    )
+    display_list = _story_display_list(renderer, [story])
 
     assert display_list is not None
-    banner_op = next(op for op in display_list.ops if isinstance(op, GeneralAssetImageOp))
-    assert banner_op.resource_key == "story_favorite:event_story:10"
-    assert banner_op.resource_policy == "required"
-    assert banner_op.fit == "cover"
-    assert banner_op.align == (0.5, 0.5)
-    assert banner_op.clip_radius == 10
-    outline = next(
-        op for op in display_list.ops if isinstance(op, GeneralRoundedRectOp) and op.outline == (235, 242, 255, 210)
+    viewport = next(op for op in display_list.ops if isinstance(op, GeneralViewportOp))
+    assert viewport.children == (
+        GeneralAssetImageOp(
+            "story_favorite:event_story:10",
+            renderer.story_favorite_image_path(story),
+            pytest.approx((15.0, 33.0, 418.0, 205.0)),
+            sampling="bilinear",
+            resource_policy="required",
+        ),
     )
-    assert outline.fill is None
-    assert outline.width == 2
+    # One row fits the viewport: no scrollbar.
+    assert not any(isinstance(op, GeneralSpriteOp) and "vertical" in op.name for op in display_list.ops)
 
 
 def test_story_favorite_non_list_preserves_noop_contract(tmp_path: Path) -> None:
@@ -340,7 +324,7 @@ def test_story_favorite_category_only_fixture_is_native_pixel_pure(tmp_path: Pat
     assert pillow_touches.counts == {}
     scene = json.loads(ir_json)
     nodes = list(_walk_ir(scene["root"]))
-    assert any(node.get("clip", {}).get("kind") == "pillow_rrect" for node in nodes)
+    assert any(node.get("clip", {}).get("kind") == "rect" for node in nodes)
     assert any(
         node.get("type") == "SlicedImage" and str(node.get("path", "")).endswith("bg_base_round_vertical_h6_wh.png")
         for node in nodes
@@ -357,7 +341,7 @@ def test_story_favorite_category_only_fixture_is_native_pixel_pure(tmp_path: Pat
     assert ImageChops.difference(pillow_image.getchannel("A"), native_image.getchannel("A")).getbbox() is None
 
 
-def test_story_favorite_native_emitter_uses_discrete_rounded_banner_mask(
+def test_story_favorite_native_emitter_clips_banners_to_the_list_viewport(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -383,15 +367,17 @@ def test_story_favorite_native_emitter_uses_discrete_rounded_banner_mask(
     monkeypatch.setattr(
         skia_mod._NativeGeneralTextMetrics,
         "create",
-        staticmethod(lambda font_path: _NativeMetricsStub()),
+        staticmethod(lambda font_path, **_kwargs: _NativeMetricsStub()),
     )
 
     assert skia_mod._emit_native_general(renderer, content, scene) == "native"
     assert scene.mem_images == {}
     nodes = list(_walk_ir(builder.build()["root"]))
-    mask_group = next(node for node in nodes if node.get("clip", {}).get("kind") == "pillow_rrect")
-    assert mask_group["clip"]["radius"] == 10.0
-    assert any(node["type"] == "Image" for node in _walk_ir(mask_group))
+    viewport = next(node for node in nodes if node.get("clip", {}).get("kind") == "rect")
+    images = [node for node in _walk_ir(viewport) if node["type"] == "Image"]
+    assert len(images) == 1
+    assert images[0]["sampling"] == "linear"
+    assert not any(node.get("clip", {}).get("kind") == "pillow_rrect" for node in nodes)
 
 
 @pytest.mark.parametrize(("size", "radius"), [((31, 23), 7), ((403, 112), 10), ((12, 12), 99)])
@@ -473,7 +459,7 @@ def test_story_favorite_without_banner_can_use_existing_native_general_primitive
     monkeypatch.setattr(
         skia_mod._NativeGeneralTextMetrics,
         "create",
-        staticmethod(lambda font_path: _NativeMetricsStub()),
+        staticmethod(lambda font_path, **_kwargs: _NativeMetricsStub()),
     )
 
     assert skia_mod._emit_native_general(renderer, content, scene) == "native"
