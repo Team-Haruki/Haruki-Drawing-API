@@ -274,6 +274,16 @@ class MusicBriefListRequest(TimeZoneRequest):
             self.profile.timezone = self.timezone
 
 
+class MusicCollectionSummary(BaseModel):
+    """Ownership and exchange costs for the distinct songs in this list."""
+
+    owned: int = Field(ge=0)
+    total: int = Field(ge=0)
+    exchangeable: int = Field(ge=0)
+    music_cards: int = Field(ge=0)
+    prices_unavailable: bool = False
+
+
 class MusicListRequest(TimeZoneRequest):
     r"""MusicListRequest
 
@@ -285,6 +295,8 @@ class MusicListRequest(TimeZoneRequest):
         用户打歌结果，key为musicId
     music_list : List[Dict[str, Any]]
         查询到的歌曲列表
+    collection : MusicCollectionSummary | None
+        小名片下方的持有数量和音乐卡用量，公开列表省略
     jackets_path_list : Dict[int, str]
         封面路径映射
     required_difficulties : str
@@ -304,7 +316,8 @@ class MusicListRequest(TimeZoneRequest):
     user_results: dict[
         int, Any
     ]  # {"musicId": int, "musicDifficultyType": str, "musicDifficulty": str, "playResult": str}
-    music_list: list[dict[str, Any]]  # [{"id": int, "difficulty": int, "is_plus": bool, ...}]
+    music_list: list[dict[str, Any]]  # is_owned is optional for public lists and older callers.
+    collection: MusicCollectionSummary | None = None
     jackets_path_list: dict[int, str]  # {musicId: jacket_path}
     required_difficulties: str
     profile: DetailedProfileCardRequest | None = None

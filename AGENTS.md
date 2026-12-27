@@ -411,8 +411,8 @@ an older backend. Renderer tunables: `HARUKI_SKIA_PNG_ENCODER`,
 `HARUKI_SKIA_SDF_FONT_CACHE_MB`, `HARUKI_SKIA_SDF_FONT_CACHE_MAX_ENTRY_MB`, `HARUKI_SKIA_TEXT_HINTING`,
 `HARUKI_SKIA_TEXT_GAMMA`, `HARUKI_SKIA_PROFILE`.
 
-**Capability handshake.** The extension exports `IR_CAPABILITY` (currently **29**) and `RAW_BUFFER_CAPABILITY`;
-`src/sekai/skia_renderer/canvas.py` checks the former against `REQUIRED_NATIVE_IR_CAPABILITY` (also 29). A too-old
+**Capability handshake.** The extension exports `IR_CAPABILITY` (currently **30**) and `RAW_BUFFER_CAPABILITY`;
+`src/sekai/skia_renderer/canvas.py` checks the former against `REQUIRED_NATIVE_IR_CAPABILITY` (also 30). A too-old
 extension raises `ImportError` and prevents service startup. **When you add an IR node, bump BOTH sides.** The CI smoke checks
 (`scripts/ci/check-native-wheels.sh`, `scripts/skia_codec_smoke.py`) read `REQUIRED_NATIVE_IR_CAPABILITY`. The Docker build's
 self-check needs **no** edit: it calls `load_native_renderer()`, which compares the installed

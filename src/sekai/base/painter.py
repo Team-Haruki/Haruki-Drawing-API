@@ -392,6 +392,8 @@ def pillow_resample_for_image_sampling(sampling: ImageSampling | None) -> Image.
 def _apply_image_tint(image: Image.Image, tint: ImageTint | None) -> Image.Image:
     if tint is None:
         return image
+    if tint.mode == "grayscale":
+        return image.convert("LA").convert("RGBA")
     color = tuple(int(v) for v in tint.color)
     if len(color) == 3:
         color = (*color, 255)

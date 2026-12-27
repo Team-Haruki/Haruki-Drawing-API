@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from PIL import Image
 
 from src.core.image_payload import EncodedImagePayload
+from src.sekai.base import chrome
 from src.sekai.base.draw import (
     BG_PADDING,
     DIFF_COLORS,
@@ -19,7 +20,7 @@ from src.sekai.base.draw import (
     roundrect_bg,
 )
 from src.sekai.base.font_metrics import get_layout_font as get_font
-from src.sekai.base.paint_types import BLACK, WHITE, LinearGradient, get_font_desc, lerp_color
+from src.sekai.base.paint_types import BLACK, WHITE, ImageTint, LinearGradient, get_font_desc, lerp_color
 from src.sekai.base.plot import (
     Canvas,
     FillBg,
@@ -34,7 +35,13 @@ from src.sekai.base.plot import (
     VSplit,
 )
 from src.sekai.base.text_layout import get_text_size
-from src.sekai.base.timezone import datetime_from_millis, format_user_time, format_user_time_range, region_tag
+from src.sekai.base.timezone import (
+    caller_label,
+    datetime_from_millis,
+    format_user_time,
+    format_user_time_range,
+    region_tag,
+)
 from src.sekai.base.utils import ImageSource, get_asset_image_ref, get_asset_image_refs, get_str_display_length
 from src.sekai.profile.drawer import get_profile_header
 from src.sekai.skia_renderer.canvas import render_canvas_payload, skia_plot_enabled
@@ -340,6 +347,36 @@ async def try_render_music_brief_list_payload(rqd: MusicBriefListRequest) -> Enc
     return await render_canvas_payload(await _build_music_brief_list_canvas(rqd), endpoint="music_brief_list")
 
 
+def _draw_music_collection_summary(rqd: MusicListRequest) -> None:
+    summary = rqd.collection
+    if summary is None:
+        return
+
+    # Three inline values and two one-pixel dividers span the level grid.
+    column = (10 * 64 + 9 * 5 + 2 * 8 - 2) // 3
+
+    def metric(label: str, value: str, color: chrome.Color = chrome.INK) -> None:
+        style = chrome.SECTION_STYLE.replace(size=20, color=color)
+        label_width = column - chrome.text_w(style, value) - 20
+        with HSplit().set_w(column).set_content_align("c").set_sep(9):
+            chrome.ink(TextBox(label, chrome.fit_style(label, chrome.PILL_STYLE, label_width)))
+            chrome.ink(TextBox(value, style))
+
+    def divider() -> None:
+        Spacer(w=1, h=16).set_bg(FillBg(chrome.alpha(chrome.SLATE, 100)))
+
+    with HSplit().set_sep(0).set_item_align("c"):
+        metric(caller_label(rqd, "music.collection.owned", "已收集"), f"{summary.owned} / {summary.total}")
+        divider()
+        if summary.prices_unavailable:
+            note = caller_label(rqd, "music.collection.unavailable", "暂时无法计算所需音乐卡")
+            chrome.fitted(note, chrome.PILL_STYLE, 2 * column + 1)
+        else:
+            metric(caller_label(rqd, "music.collection.exchangeable", "可兑换"), str(summary.exchangeable))
+            divider()
+            metric(caller_label(rqd, "music.collection.cards", "所需音乐卡"), f"{summary.music_cards:,}", chrome.BLUE)
+
+
 async def _build_music_list_canvas(rqd: MusicListRequest) -> Canvas:
     # Header-only refs: the Skia path emits asset paths into the IR, the Pillow
     # reference decodes on demand (Canvas.get_img prefetches concurrently).
@@ -373,13 +410,13 @@ async def _build_music_list_canvas(rqd: MusicListRequest) -> Canvas:
 
     with Canvas(bg=SEKAI_BLUE_BG).set_padding(BG_PADDING) as canvas:
         with VSplit().set_content_align("lt").set_item_align("lt").set_sep(16):
-            # 附加标题
             _draw_rqd_title(rqd)
 
             if profile:
                 await get_profile_header(profile.to_profile_card_request())
 
             with VSplit().set_bg(roundrect_bg(alpha=80)).set_padding(16).set_sep(16):
+                _draw_music_collection_summary(rqd)
                 for key, musics in lv_musics:
                     _draw_music_list_group(rqd, key, musics, jackets, result_images)
 
@@ -749,15 +786,18 @@ def _draw_music_list_entry(
     jackets: dict[int, ImageSource],
     result_images: dict[str, ImageSource],
 ) -> None:
+    unowned = music.get("is_owned") is False
+    tint = ImageTint(WHITE, "grayscale") if unowned else None
     with VSplit().set_sep(2):
         with Frame():
-            ImageBox(jackets[music["id"]], size=(64, 64), image_size_mode="fill")
+            ImageBox(jackets[music["id"]], size=(64, 64), image_size_mode="fill", tint=tint)
             if play_result := music["play_result"]:
                 result_img_path = _music_list_result_icon_path(rqd, play_result)
                 result_img = result_images[result_img_path]
                 ImageBox(result_img, size=(16, 16), image_size_mode="fill").set_offset((64 - 10, 64 - 10))
-        # 默认始终显示 ID，因为它是列表查询
-        TextBox(f"{music['id']}", TextStyle(font=DEFAULT_FONT, size=16, color=BLACK)).set_w(64)
+        # A muted ID also distinguishes unowned jackets whose original art is monochrome.
+        color = chrome.DIM if unowned else BLACK
+        TextBox(f"{music['id']}", TextStyle(font=DEFAULT_FONT, size=16, color=color)).set_w(64)
 
 
 def _music_list_result_icon_path(rqd: MusicListRequest, play_result: str) -> str:

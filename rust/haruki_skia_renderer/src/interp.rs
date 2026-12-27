@@ -6198,7 +6198,7 @@ fn draw_image_bg(canvas: &Canvas, image: &Image, cw: f32, ch: f32, node: &ImageB
     }
 }
 
-/// Build a color filter for an image tint (multiply or alpha-weighted mix).
+/// Apply the tint at draw time so cached rasters stay reusable in full color.
 fn tint_filter(tint: &Tint) -> Option<skia_safe::ColorFilter> {
     let c = tint.color;
     match tint.mode {
@@ -6226,6 +6226,17 @@ fn tint_filter(tint: &Tint) -> Option<skia_safe::ColorFilter> {
         // alpha scales the result alpha (255 keeps the source mask unchanged).
         TintMode::Recolor => {
             color_filters::blend(Color::from_argb(c[3], c[0], c[1], c[2]), BlendMode::SrcIn)
+        }
+        TintMode::Grayscale => {
+            // Match Pillow's conversion to L (ITU-R BT.601).
+            #[rustfmt::skip]
+            let m = skia_safe::ColorMatrix::new(
+                0.299, 0.587, 0.114, 0.0, 0.0,
+                0.299, 0.587, 0.114, 0.0, 0.0,
+                0.299, 0.587, 0.114, 0.0, 0.0,
+                0.0,   0.0,   0.0,   1.0, 0.0,
+            );
+            Some(color_filters::matrix(&m, None))
         }
     }
 }

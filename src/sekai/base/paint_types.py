@@ -23,7 +23,7 @@ Size = tuple[int, int]
 ImageSampling = Literal["nearest", "linear", "catmull_rom", "pillow_bicubic", "pillow_lanczos", "pillow_bilinear"]
 
 
-ImageTintMode = Literal["multiply", "recolor"]
+ImageTintMode = Literal["multiply", "recolor", "grayscale"]
 
 
 ImagePasteBlend = Literal["paste_lerp", "src_over", "src"]
@@ -35,7 +35,7 @@ class ImageTint:
 
     ``multiply`` performs component-wise RGBA multiplication. ``recolor`` treats the source
     alpha as a stencil, replaces RGB with ``color``, and lets the color alpha scale that stencil.
-    Both map directly to the existing Render-IR Image tint modes.
+    ``grayscale`` ignores the color, converts RGB to luminance and keeps the source alpha.
     """
 
     color: Color
@@ -44,7 +44,7 @@ class ImageTint:
     def __post_init__(self) -> None:
         if len(self.color) not in (3, 4):
             raise ValueError("image tint color must have 3 or 4 channels")
-        if self.mode not in ("multiply", "recolor"):
+        if self.mode not in ("multiply", "recolor", "grayscale"):
             raise ValueError(f"unsupported image tint mode: {self.mode}")
 
 

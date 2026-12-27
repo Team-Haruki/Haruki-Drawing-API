@@ -283,6 +283,8 @@ pub enum TintMode {
     /// mysekai red spawn marker recolouring a grayscale source. `color`'s own alpha
     /// scales the resulting alpha (255 keeps the source alpha unchanged).
     Recolor,
+    /// Convert RGB to luminance without changing alpha. Ignores the tint color.
+    Grayscale,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy)]

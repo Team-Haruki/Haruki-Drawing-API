@@ -72,11 +72,9 @@ def skia_plot_enabled() -> bool:
 # 25 = completed Canvas raster resize with native Pillow-compatible bilinear filtering.
 # 26 = bounded floating-point vector paths, including cubic curves and dashed strokes.
 # 27 = analytic ellipse path contours for subpixel markers; vector text geometry API.
-# An older wheel SILENTLY drops the fields it does not know (serde skips them) — a capability-6
-# wheel would render a triangle background with no triangles in it — so refuse it and fail open
-# to Pillow. The number is hardcoded in four places: here, rust lib.rs, and the two CI assertions
-# (quick-check.yml, skia-wheels.yml). Bump all four together.
-REQUIRED_NATIVE_IR_CAPABILITY = 29
+# 30 = grayscale Image tint with preserved alpha.
+# Keep this in sync with rust/haruki_skia_renderer/src/lib.rs. The CI checks import it.
+REQUIRED_NATIVE_IR_CAPABILITY = 30
 
 
 def load_native_renderer():

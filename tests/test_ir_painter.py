@@ -373,6 +373,33 @@ def test_irpainter_crop_sampling_and_tint_raster_cache_isolation(tmp_path):
         assert not np.array_equal(cold[f"{tint_name}-linear"], cold[f"{tint_name}-catmull"])
 
 
+def test_grayscale_tint_preserves_alpha_and_cached_color(tmp_path):
+    from src.sekai.base.painter import _apply_image_tint
+    from src.sekai.base.utils import get_asset_image_ref
+
+    source = Image.new("RGBA", (3, 1))
+    source.putdata([(255, 0, 0, 255), (0, 255, 0, 128), (0, 0, 255, 0)])
+    source.save(tmp_path / "jacket.png")
+    ref = asyncio.run(get_asset_image_ref(tmp_path, "jacket.png", on_missing="raise"))
+    grayscale = ImageTint((255, 255, 255), mode="grayscale")
+    reference = _apply_image_tint(source, grayscale)
+    assert list(reference.get_flattened_data()) == [(76, 76, 76, 255), (150, 150, 150, 128), (29, 29, 29, 0)]
+
+    def render(tint):
+        painter = _painter(source.size, assets_base_dir=tmp_path)
+        painter.paste_src(ref, (0, 0), tint=tint)
+        scene, mem = painter.build_scene()
+        assert mem == {}
+        result = _native.render_scene(json.dumps(scene).encode(), mem)
+        return Image.open(BytesIO(result["image_bytes"])).convert("RGBA")
+
+    for tint, expected in ((grayscale, reference), (None, source), (grayscale, reference)):
+        actual = render(tint)
+        assert actual.getchannel("A").tobytes() == source.getchannel("A").tobytes()
+        for x in (0, 1):
+            assert actual.getpixel((x, 0)) == pytest.approx(expected.getpixel((x, 0)), abs=1)
+
+
 def test_irpainter_multiply_tint_scales_implicit_rgb_alpha(tmp_path):
     """An RGB asset's implicit alpha is modulated by tint alpha on both backends."""
     from src.sekai.base.utils import get_asset_image_ref
