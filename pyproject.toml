@@ -83,7 +83,7 @@ testpaths = ["tests"]
 
 [dependency-groups]
 # Pixel-reference tools and the legacy compositor are development-only.
-legacy-renderer = ["matplotlib>=3.11.0", "pillow>=12.3.0", "pilmoji==2.0.5"]
+legacy-renderer = ["matplotlib>=3.11.0", "pillow>=12.3.0", "pilmoji==2.0.6"]
 dev = [
     { include-group = "legacy-renderer" },
     "coverage>=7.15.4",
