@@ -443,7 +443,7 @@ Chart 原路径会在 `pjsekai-scores-rs` 中把 5248x2688 谱面编码为 PNG�
 | Card Detail 迁移 | Done | 已通过 `_build_card_detail_canvas` 复用同一 widget tree，同时服务 Pillow compose 与 Skia IRPainter。 |
 | 渲染可观测性 | Done | `render_stats.py` 计数 + `GET /render-stats`；`image.response` 日志带 `backend=`；Skia payload cache 统计接入 `/cache/stats`。 |
 | Payload 构建工具 | Done | 已新增 `scripts/build_card_list_payload.py`，可从 `haruki-sekai-master` 生成 Card List payload。 |
-| 资产同步工具 | Done | 已新增 `scripts/sync_card_list_assets.py`，可从主云 Tailscale SSH 按 payload 拉取最小资产集。 |
+| 资产同步工具 | Done | 已新增 `scripts/sync_card_list_assets.py`，可经 SSH 按 payload 拉取最小资产集。 |
 | 测试与基准 | Done | 全量 Ruff、383 项 pytest、65 个可渲染 payload 冷态对拍与双后端 warm parity 已通过；另有 2 个 custom-profile no-payload 桶。 |
 
 ## Payload 构建
@@ -471,9 +471,9 @@ uv run python scripts/build_card_list_payload.py \
 
 ## 资产同步
 
-真实 Card List 视觉验收需要与 cloud 侧 builder 产物使用同一批素材。主云可通过 Tailscale IP SSH 访问：
+真实 Card List 视觉验收需要与 cloud 侧 builder 产物使用同一批素材。脚本经 SSH 从素材服务器同步：
 
-- SSH：`root@100.111.213.59`
+- SSH：`--ssh-host` 或环境变量 `HARUKI_ASSET_SSH_HOST`，必填；端口用 `--ssh-port`
 - 默认 Drawing 远端根目录：`/data/HarukiServices/data/drawing`
 - 默认游戏资产远端根目录：`/data/HarukiServices/data/assets`
 - 本地默认根目录：`data`
@@ -509,7 +509,7 @@ uv run python scripts/sync_card_list_assets.py \
 
 - Payload：`out/rust-skia-card-list-test/card-list-compare-payload.json`
 - Cards：`1,2,3,4,109,110,180,181,195,196,295,335`
-- 素材：通过 `scripts/sync_card_list_assets.py` 从主云 Tailscale SSH 实际同步 43 个路径。
+- 素材：通过 `scripts/sync_card_list_assets.py` 经 SSH 实际同步 43 个路径。
 - 输出：
   - Pillow：`out/rust-skia-card-list-test/card-list-pillow.png`
   - Skia：`out/rust-skia-card-list-test/card-list-skia.png`
@@ -552,7 +552,7 @@ uv run python scripts/sync_card_list_assets.py \
 - 固定 `HARUKI_BG_TEST_HOUR=15.5`、8 轮 cache miss 对比：Skia `0.100s` vs Pillow `0.182s`，耗时下降约 `45.2%`。profile 见 `out/rust-skia-card-list-test/skia-profile-font-cache.log`。
 - 降采样 blur 优化：玻璃层背景从全尺寸 blur 改为 2x 降采样后 blur 再放大，贴近 Pillow 的降采样 blur 策略。`draw_grid_panel` 从约 `18ms` 降至约 `8ms`，`draw_cards` 从约 `27ms` 降至约 `17ms`。
 - 固定 `HARUKI_BG_TEST_HOUR=15.5`、8 轮 cache miss 对比：Skia `0.076s` vs Pillow `0.190s`，耗时下降约 `59.8%`。profile 见 `out/rust-skia-card-list-test/skia-profile-downsample-blur.log`。
-- 真实 60 卡基准：通过公网 `root@yamamoto.j8.network:60022` 同步 card 1355-1414 所需素材。固定 `HARUKI_BG_TEST_HOUR=15.5`、6 轮 cache miss 对比：Skia `0.294s` vs Pillow `0.780s`，耗时下降约 `62.2%`，尺寸均为 `1036x4090`。profile 见 `out/rust-skia-card-list-test/skia-profile-60-real.log`。
+- 真实 60 卡基准：经 SSH 同步 card 1355-1414 所需素材。固定 `HARUKI_BG_TEST_HOUR=15.5`、6 轮 cache miss 对比：Skia `0.294s` vs Pillow `0.780s`，耗时下降约 `62.2%`，尺寸均为 `1036x4090`。profile 见 `out/rust-skia-card-list-test/skia-profile-60-real.log`。
 
 2026-06-23 Card Box 初版接入：
 
@@ -669,8 +669,8 @@ Rust profile 样例，见 `out/rust-skia-card-list-test/skia-profile.log`：
   - `uv run ruff check src/ scripts/build_card_list_payload.py scripts/sync_card_list_assets.py tests/test_build_card_list_payload.py tests/test_sync_card_list_assets.py tests/test_skia_card_list.py tests/test_settings.py`：通过。
   - `uv run pytest tests/test_build_card_list_payload.py tests/test_sync_card_list_assets.py tests/test_skia_card_list.py tests/test_settings.py`：24 passed。
   - `uv run python scripts/sync_card_list_assets.py --payload-file <tmp> --list-only --no-include-fonts`：通过，输出 payload 所需素材清单。
-  - `uv run python scripts/sync_card_list_assets.py --payload-file <tmp-empty> --dry-run`：通过，Tailscale SSH + rsync dry-run 退出码为 0。
-  - `git clone --depth=1 https://github.com/Team-Haruki/haruki-sekai-master.git <tmp>` + `scripts/build_card_list_payload.py` + `scripts/sync_card_list_assets.py --dry-run`：通过，真实 masterdata card 1/2 payload 的 Tailscale rsync dry-run 退出码为 0。
+  - `uv run python scripts/sync_card_list_assets.py --payload-file <tmp-empty> --dry-run`：通过，SSH + rsync dry-run 退出码为 0。
+  - `git clone --depth=1 https://github.com/Team-Haruki/haruki-sekai-master.git <tmp>` + `scripts/build_card_list_payload.py` + `scripts/sync_card_list_assets.py --dry-run`：通过，真实 masterdata card 1/2 payload 的 rsync dry-run 退出码为 0。
 - 真实 Card List payload 对比：
   - `scripts/build_card_list_payload.py`：通过，生成 12 卡 payload。
   - `scripts/sync_card_list_assets.py`：通过，从主云实际同步 43 个素材路径。
@@ -700,7 +700,7 @@ Rust profile 样例，见 `out/rust-skia-card-list-test/skia-profile.log`：
   - Rust：玻璃层背景改为 2x 降采样 blur 后回贴，降低大面板和卡片 blur 开销。
   - 固定 `HARUKI_BG_TEST_HOUR=15.5` cache miss 对比：Skia `0.076s` vs Pillow `0.190s`，耗时下降约 `59.8%`。
 - 真实 60 卡基准：
-  - 公网同步：`scripts/sync_card_list_assets.py --ssh-host root@yamamoto.j8.network --ssh-port 60022` 成功。
+  - 素材同步：`scripts/sync_card_list_assets.py` 成功。
   - Payload：`out/rust-skia-card-list-test/card-list-60-payload.json`，card 1355-1414。
   - 尺寸验收：通过，Pillow 与 Skia 均为 `1036x4090`。
   - 性能验收：通过，Skia `0.294s` vs Pillow `0.780s`，耗时下降约 `62.2%`。
