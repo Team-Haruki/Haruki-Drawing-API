@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import subprocess
@@ -15,7 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.core.path_safety import resolve_cli_path
 
-DEFAULT_SSH_HOST = "root@100.111.213.59"
+SSH_HOST_VARIABLE = "HARUKI_ASSET_SSH_HOST"
 DEFAULT_REMOTE_ROOT = "/data/HarukiServices/data/drawing"
 DEFAULT_REMOTE_GAME_ASSETS_ROOT = "/data/HarukiServices/data/assets"
 DEFAULT_LOCAL_ROOT = "data"
@@ -236,7 +237,11 @@ def parse_args() -> argparse.Namespace:
         description="Sync the minimal asset set needed by a /api/pjsk/card/list JSON payload.",
     )
     parser.add_argument("--payload-file", required=True, type=Path, help="CardListRequest JSON payload file.")
-    parser.add_argument("--ssh-host", default=DEFAULT_SSH_HOST, help="SSH host used by rsync.")
+    parser.add_argument(
+        "--ssh-host",
+        default=os.environ.get(SSH_HOST_VARIABLE),
+        help=f"SSH host used by rsync, for example user@host. Default: {SSH_HOST_VARIABLE}.",
+    )
     parser.add_argument("--ssh-port", type=int, help="Optional SSH port used by rsync.")
     parser.add_argument("--remote-root", default=DEFAULT_REMOTE_ROOT, help="Remote Drawing API data root.")
     parser.add_argument(
@@ -254,7 +259,10 @@ def parse_args() -> argparse.Namespace:
         default=True,
         help="Include configured font files from the asset root.",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not args.ssh_host and not args.list_only:
+        parser.error(f"--ssh-host or {SSH_HOST_VARIABLE} is required")
+    return args
 
 
 def main() -> None:

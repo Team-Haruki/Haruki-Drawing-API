@@ -4,10 +4,12 @@ import pytest
 
 from scripts.sync_card_list_assets import (
     DEFAULT_FONT_FILES,
+    SSH_HOST_VARIABLE,
     AssetPathError,
     build_rsync_command,
     build_rsync_commands,
     extract_card_list_asset_paths,
+    parse_args,
     split_remote_asset_paths,
 )
 
@@ -139,7 +141,7 @@ def test_split_remote_asset_paths_routes_game_assets_without_asset_prefix():
 
 def test_build_rsync_command_uses_files_from_manifest():
     command = build_rsync_command(
-        ssh_host="root@100.111.213.59",
+        ssh_host="sync@assets.example.com",
         ssh_port=None,
         remote_root="/data/HarukiServices/data/drawing/",
         local_root=Path("data"),
@@ -157,28 +159,28 @@ def test_build_rsync_command_uses_files_from_manifest():
         "ssh -o BatchMode=yes -o ConnectTimeout=15",
         "--dry-run",
         "--",
-        "root@100.111.213.59:/data/HarukiServices/data/drawing/",
+        "sync@assets.example.com:/data/HarukiServices/data/drawing/",
         "data",
     ]
 
 
 def test_build_rsync_command_can_use_custom_ssh_port():
     command = build_rsync_command(
-        ssh_host="root@yamamoto.j8.network",
-        ssh_port=60022,
+        ssh_host="sync@assets.example.com",
+        ssh_port=2222,
         remote_root="/data/HarukiServices/data/drawing",
         local_root=Path("data"),
         manifest_path=Path("out/assets.txt"),
         dry_run=False,
     )
 
-    assert command[6] == "ssh -o BatchMode=yes -o ConnectTimeout=15 -p 60022"
-    assert command[-2] == "root@yamamoto.j8.network:/data/HarukiServices/data/drawing/"
+    assert command[6] == "ssh -o BatchMode=yes -o ConnectTimeout=15 -p 2222"
+    assert command[-2] == "sync@assets.example.com:/data/HarukiServices/data/drawing/"
 
 
 def test_build_rsync_commands_splits_roots():
     commands = build_rsync_commands(
-        ssh_host="root@100.111.213.59",
+        ssh_host="sync@assets.example.com",
         ssh_port=None,
         remote_root="/data/HarukiServices/data/drawing",
         remote_game_assets_root="/data/HarukiServices/data/assets",
@@ -198,7 +200,7 @@ def test_build_rsync_commands_splits_roots():
             "-e",
             "ssh -o BatchMode=yes -o ConnectTimeout=15",
             "--",
-            "root@100.111.213.59:/data/HarukiServices/data/drawing/",
+            "sync@assets.example.com:/data/HarukiServices/data/drawing/",
             "data",
         ],
         [
@@ -210,7 +212,7 @@ def test_build_rsync_commands_splits_roots():
             "-e",
             "ssh -o BatchMode=yes -o ConnectTimeout=15",
             "--",
-            "root@100.111.213.59:/data/HarukiServices/data/assets/",
+            "sync@assets.example.com:/data/HarukiServices/data/assets/",
             "data/asset",
         ],
     ]
@@ -230,3 +232,29 @@ def test_build_rsync_command_rejects_argument_injection(ssh_host: str, remote_ro
             manifest_path=Path("out/assets.txt"),
             dry_run=False,
         )
+
+
+@pytest.mark.parametrize(
+    ("arguments", "variable", "expected"),
+    [
+        (["--ssh-host", "a@example"], "b@example", "a@example"),
+        ([], "b@example", "b@example"),
+        (["--list-only"], None, None),
+    ],
+)
+def test_ssh_host_comes_from_the_caller(monkeypatch, arguments, variable, expected):
+    monkeypatch.setattr("sys.argv", ["sync", "--payload-file", "payload.json", *arguments])
+    monkeypatch.delenv(SSH_HOST_VARIABLE, raising=False)
+    if variable:
+        monkeypatch.setenv(SSH_HOST_VARIABLE, variable)
+
+    assert parse_args().ssh_host == expected
+
+
+def test_ssh_host_is_required_for_a_sync(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["sync", "--payload-file", "payload.json"])
+    monkeypatch.delenv(SSH_HOST_VARIABLE, raising=False)
+
+    with pytest.raises(SystemExit):
+        parse_args()
+    assert SSH_HOST_VARIABLE in capsys.readouterr().err
