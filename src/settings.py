@@ -341,6 +341,9 @@ class DrawingSettings(BaseModel):
     # (tmp 清扫器只删注册过的文件、不扫目录,dump 放哪都不会被清;独立目录只是整洁。)
     debug_dump_request_dir: Path | None = None
     debug_dump_request_paths: str = ""  # 逗号分隔的路径前缀白名单;空 = 不转储
+    # request.start 日志是否带请求内容(前 512 字符预览、JSON 结构、玩家 ID)。这些是玩家数据,默认只记
+    # 大小、哈希和类型;排障时用 HARUKI_DRAWING__DEBUG_LOG_REQUEST_CONTENT=true 短时打开,用完即关。
+    debug_log_request_content: bool = False
 
     @field_validator(
         "custom_profile_assets_dir",

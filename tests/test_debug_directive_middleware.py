@@ -191,3 +191,27 @@ def test_render_stats_reachable_under_overload(monkeypatch: pytest.MonkeyPatch) 
     assert rejected.status_code == 503
     assert stats.status_code == 200
     assert "artifacts" in stats.json()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_request_content_is_logged_only_when_enabled(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.setattr(settings.drawing, "debug_log_request_content", enabled)
+    app = _app(MagicMock(), [])
+    caplog.set_level(logging.DEBUG)
+
+    async def send() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            return await client.post(
+                "/api/pjsk/honor", json={"profile": {"id": "1234567890123", "name": "player-name"}}
+            )
+
+    assert asyncio.run(send()).status_code == 200
+    assert "request.start" in caplog.text
+    for private in ("1234567890123", "player-name"):
+        assert (private in caplog.text) is enabled
+
+
+def test_request_content_logging_is_off_by_default() -> None:
+    assert type(settings.drawing).model_fields["debug_log_request_content"].default is False
