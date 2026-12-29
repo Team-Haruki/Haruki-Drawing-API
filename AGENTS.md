@@ -315,6 +315,9 @@ Notable `drawing.*` keys:
   self-pruning is the only retention the dumps get.)
   The middleware dumps the *raw* bytes precisely because they are the parity fixture format (a route-level dump
   would re-serialize the parsed model).
+- `debug_log_request_content` — off by default: the `request.start` line has only the size, digest and content type
+  of the body. On (`HARUKI_DRAWING__DEBUG_LOG_REQUEST_CONTENT=true`), it adds a 512-character preview, the JSON shape
+  and the profile ID. That is player data: enable it for a short window, then unset it.
 - `use_skia_plot` — the Skia gate (default `true`). By convention it is **not** written into `configs.yaml`; flip it with `HARUKI_DRAWING__USE_SKIA_PLOT`. See the Skia chapter below.
 
 Object storage (all off by default, documented in `docs/artifact-storage.md`): `storage.*` is the artifact output

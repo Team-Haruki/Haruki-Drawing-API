@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -171,16 +172,16 @@ def test_request_body_summary_covers_text_json_binary_and_errors() -> None:
     assert empty["bytes"] == 0
     assert "preview" not in empty
 
-    binary = debug.summarize_request_body(b"\x00\x01", "image/png")
+    binary = debug.summarize_request_body(b"\x00\x01", "image/png", content=True)
     assert "preview" not in binary
 
-    text = debug.summarize_request_body(("x" * 600 + "\n").encode(), "text/plain")
+    text = debug.summarize_request_body(("x" * 600 + "\n").encode(), "text/plain", content=True)
     assert text["preview"].endswith("...(truncated)")
     assert len(text["preview"]) == debug._BODY_PREVIEW_LIMIT + len("...(truncated)")
 
-    valid = debug.summarize_request_body(b'{"items":[1,2]}', "application/json")
+    valid = debug.summarize_request_body(b'{"items":[1,2]}', "application/json", content=True)
     assert valid["shape"]["list_lengths"] == {"items": 2}
-    invalid = debug.summarize_request_body(b"{", "application/json")
+    invalid = debug.summarize_request_body(b"{", "application/json", content=True)
     assert "json_error" in invalid
 
     class BrokenBytes(bytes):
@@ -188,6 +189,15 @@ def test_request_body_summary_covers_text_json_binary_and_errors() -> None:
             raise RuntimeError("decode failed")
 
     assert debug._decode_body_preview(BrokenBytes(b"text"), "text/plain") == ""
+
+
+def test_request_body_summary_has_no_content_by_default() -> None:
+    body = b'{"profile":{"id":"1234567890123","name":"player"}}'
+    assert debug.summarize_request_body(body, "application/json") == {
+        "bytes": len(body),
+        "sha256_16": hashlib.sha256(body).hexdigest()[:16],
+        "content_type": "application/json",
+    }
 
 
 @pytest.mark.parametrize(

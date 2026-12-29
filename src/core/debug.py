@@ -535,7 +535,13 @@ def _summarize_json_body(body: bytes) -> tuple[str, Any]:
         return "json_error", str(exc)
 
 
-def summarize_request_body(body: bytes, content_type: str | None) -> dict[str, Any]:
+def summarize_request_body(body: bytes, content_type: str | None, *, content: bool = False) -> dict[str, Any]:
+    """Describe a request body for the log line.
+
+    Bodies are player data (names, IDs, profile text). Without ``content`` the summary has only
+    the size, a digest and the content type; with it also a preview and the JSON shape, which
+    quotes values.
+    """
     content_type = (content_type or "").strip()
     digest = hashlib.sha256(body).hexdigest()[:16]
     summary: dict[str, Any] = {
@@ -543,7 +549,7 @@ def summarize_request_body(body: bytes, content_type: str | None) -> dict[str, A
         "sha256_16": digest,
         "content_type": content_type,
     }
-    if not body:
+    if not body or not content:
         return summary
 
     text_preview = _decode_body_preview(body, content_type)
@@ -709,10 +715,17 @@ def _overload_response(request: Request, trace: _DebugRequestTrace) -> JSONRespo
     )
 
 
+def _logs_request_content() -> bool:
+    from src.settings import settings
+
+    return settings.drawing.debug_log_request_content
+
+
 async def _log_request_start(request: Request, trace: _DebugRequestTrace) -> None:
     body = await request.body()
     _dump_request_body(request.url.path, trace.request_id, body)
     content_type = request.headers.get("content-type")
+    content = _logs_request_content()
     logger.info(
         "request.start id=%s method=%s path=%s query=%s client=%s inflight=%s artifact=%s body=%s focus=%s metrics=%s",
         trace.request_id,
@@ -722,8 +735,8 @@ async def _log_request_start(request: Request, trace: _DebugRequestTrace) -> Non
         getattr(request.client, "host", "-"),
         trace.inflight,
         "1" if is_artifact_requested(request.headers) else "0",
-        summarize_request_body(body, content_type),
-        extract_debug_request_focus(request.url.path, body, content_type),
+        summarize_request_body(body, content_type, content=content),
+        extract_debug_request_focus(request.url.path, body, content_type) if content else None,
         snapshot_process_metrics(include_asyncio=True),
     )
 
