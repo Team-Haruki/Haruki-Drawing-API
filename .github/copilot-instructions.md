@@ -613,9 +613,24 @@ either side can deploy first.
 | `DeckRequest.live_name` | `live_type` (drawn for every live type; the renderer's own label only when `live_name` is empty) |
 | `VLiveDetailLive.name` | `short_name` (the caller picks the distinguishing part; no comparison with the group title) |
 | `region_label` (`TimeZoneRequest`, `BasicProfile`), `BasicProfile.account_label` | the raw `region` code (chip/ring colours, assets) |
+| 谱面精算 / 按谱面估算 / 未用谱面 on a deck, the name of a micro point's note | `DeckRequest.chart_scoring.exact`, the deck's own `DeckData.chart_score`, `micro_points[].note_type` (an unknown type is drawn as it is) |
 
 `region_display` / `id_with_region` / `region_tag` in `src/sekai/base/timezone.py` draw the label and fall back
 to the upper-cased code. Do not add new comparisons against caller text; add a key.
+
+**Deck chart scoring is drawn only on request** (`src/sekai/deck/chart_score.py`). `DeckRequest.chart_scoring`
+(`exact`, `room_owner`, `micro`, `micro_points`, `notice`) and `DeckData.chart_score` (`score`, `score_min`,
+`score_max`, `micro_score`, `micro_score_max`) are optional; without `chart_scoring` the deck page is
+pixel-identical to before the fields existed. A deck is labelled 谱面精算 only when `exact` is true **and** that
+deck has a `chart_score`; `exact=false` reads 按谱面估算, and a deck without `chart_score` was scored the old way
+(in a mixed picture it is tagged 未用谱面). The chip sits on the 推荐卡组 header when every deck was scored from
+the chart, else on each deck. `chart_score` holds live scores: the best deck shows them in a strip (worst to best
+skill order, then 微操期望 / 微操全部成功), titled Live 分数 on PT pages so they are not read as PT. A deck's
+`score` / `live_score` already includes the expected micro gain, so nothing is ever added up here.
+`micro` (the assumption) becomes chips of the 计算设置 row. `micro_points` is a list (an empty one draws one
+sentence, a longer one the `MICRO_POINT_CAP` points with the highest `skill_score`, in song order, with the rest
+counted) or `null` (not part of this picture: no list and no sentence). `skill_score` is a coefficient that only
+ranks the points; it is never drawn. `notice` is drawn as an alert like `auto_score_notice`.
 
 **Labels Drawing used to localize itself come from the caller too.** Every request (`TimeZoneRequest`) takes an
 optional `labels` map from a stable label key to display text; `caller_label(request, key, fallback, **slots)`
