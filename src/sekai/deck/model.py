@@ -10,6 +10,93 @@ from src.sekai.base.asset_key import AssetKey
 from src.sekai.base.timezone import TimeZoneRequest
 from src.sekai.profile.model import CardFullThumbnailRequest, DetailedProfileCardRequest
 
+# ========== 谱面精算 / 微操 ==========
+
+# 一张谱面的微操点通常只有几十个；上限只为挡住异常请求。
+CHART_MICRO_POINTS_MAX = 2048
+CHART_NOTICE_MAX_LENGTH = 512
+# 游戏内分数是 int32；留一倍余量，再大只可能是错误数据。
+CHART_SCORE_MAX = 2**32
+
+
+def _finite(**bounds) -> float:
+    """A float field that rejects NaN and infinities (``ge`` / ``le`` bounds are optional)."""
+    return Field(allow_inf_nan=False, **bounds)
+
+
+class DeckChartMicroTiming(BaseModel):
+    """微操成功率的假设：帧率和打击误差，或者一个固定成功率（指定后取代前三项）。"""
+
+    fps: float = _finite(gt=0, le=1000)
+    hit_sigma_ms: float = _finite(ge=0, le=1000)
+    hit_bias_ms: float = _finite(default=0, ge=-1000, le=1000)
+    success_rate: float | None = _finite(default=None, ge=0, le=1)
+
+
+class DeckChartMicroPoint(BaseModel):
+    """技能窗口边上的一颗音符：故意早打或晚打 ``aim_ms``，让它在窗口内结算。
+
+    ``note_type`` 是组卡库给出的音符类别键，绘图只按键选中文名；``skill_score`` 是成功时的分数系数增量，
+    只用于给微操点排序，不作为分数显示。
+    """
+
+    time: float = _finite(ge=0, le=86_400)
+    note_type: str = Field(default="", max_length=64)
+    critical: bool = False
+    skill_index: int = Field(ge=0, le=5)
+    aim_ms: float = _finite(ge=-10_000, le=10_000)
+    earliest_ms: float = _finite(default=0, ge=-10_000, le=10_000)
+    latest_ms: float = _finite(default=0, ge=-10_000, le=10_000)
+    success_rate: float = _finite(ge=0, le=1)
+    skill_score: float = _finite(default=0, ge=0)
+
+
+class DeckChartScoring(BaseModel):
+    """本次请求的谱面计分方式；只有用户要求谱面精算时才会出现。
+
+    Attributes
+    ----------
+    exact : bool
+        单人 / 挑战 Live 为 True（分数精确到个位）；多人 / 自动 Live 为 False（按谱面算出的估计值）
+    room_owner : bool
+        多人 Live 微操时用户声明自己是房主
+    micro : Optional[DeckChartMicroTiming]
+        微操的假设；None 表示没有开微操
+    micro_points : Optional[List[DeckChartMicroPoint]]
+        这张谱面的微操点；空列表表示没有微操点，None 表示本图不展示（多歌曲对比）
+    notice : Optional[str]
+        调用方写好的提示文案（例如这首歌没有可用谱面）
+    """
+
+    exact: bool = False
+    room_owner: bool = False
+    micro: DeckChartMicroTiming | None = None
+    micro_points: list[DeckChartMicroPoint] | None = Field(default_factory=list, max_length=CHART_MICRO_POINTS_MAX)
+    notice: str | None = Field(default=None, max_length=CHART_NOTICE_MAX_LENGTH)
+
+
+class DeckChartScore(BaseModel):
+    """一个卡组按谱面算出的 Live 分数（全部 PERFECT）。
+
+    Attributes
+    ----------
+    score : int
+        所选技能顺序策略下、不含微操的分数
+    score_min / score_max : int
+        最差 / 最优技能顺序下的分数
+    micro_score : Optional[int]
+        计入微操期望收益后的分数
+    micro_score_max : Optional[int]
+        微操全部成功时的分数
+    """
+
+    score: int = Field(ge=0, le=CHART_SCORE_MAX)
+    score_min: int = Field(ge=0, le=CHART_SCORE_MAX)
+    score_max: int = Field(ge=0, le=CHART_SCORE_MAX)
+    micro_score: int | None = Field(default=None, ge=0, le=CHART_SCORE_MAX)
+    micro_score_max: int | None = Field(default=None, ge=0, le=CHART_SCORE_MAX)
+
+
 # ========== 基础数据模型 ==========
 
 
@@ -92,6 +179,8 @@ class DeckData(BaseModel):
         全角色挑战组卡中该卡组所属角色的头像路径
     chara_name : Optional[str]
         全角色挑战组卡中该卡组所属角色的名字
+    chart_score : Optional[DeckChartScore]
+        该卡组按谱面算出的 Live 分数；None 表示这个卡组（或 compare 模式下这首歌）仍按原方式估算
     """
 
     card_data: list[DeckCardData]
@@ -116,6 +205,7 @@ class DeckData(BaseModel):
     challenge_character_id: int | None = None
     chara_icon_path: AssetKey | None = None
     chara_name: str | None = None
+    chart_score: DeckChartScore | None = None
 
 
 class DeckPlannerBoostRow(BaseModel):
@@ -227,6 +317,8 @@ class DeckRequest(TimeZoneRequest):
         算法耗时
     wait_times : Optional[dict]
         等待时间
+    chart_scoring : Optional[DeckChartScoring]
+        谱面精算 / 微操的计分方式；None（默认）时图片与没有这个字段时完全一致
     """
 
     region: str
@@ -270,6 +362,7 @@ class DeckRequest(TimeZoneRequest):
     cost_times: dict | None = None
     wait_times: dict | None = None
     event_planner: DeckPlannerInfo | None = None
+    chart_scoring: DeckChartScoring | None = None
 
     def model_post_init(self, __context, /) -> None:
         super().model_post_init(__context)

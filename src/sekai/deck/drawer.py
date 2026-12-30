@@ -75,6 +75,8 @@ from src.settings import ASSETS_BASE_DIR, DEFAULT_BOLD_FONT, DEFAULT_FONT, DEFAU
 
 logger = logging.getLogger(__name__)
 
+from . import chart_score as _chart
+
 # 从 model.py 导入数据模型
 from .model import (
     DeckPlannerBoostRow,
@@ -1060,9 +1062,24 @@ def _deck_strategy_texts(rqd: DeckRequest) -> list[str]:
     return [text for text in texts if text]
 
 
+def _calc_chip_rows(strategy: list[str], micro: list[str], style: TextStyle, width: int) -> list[list[str]]:
+    """The 计算设置 chips in rows: the strategy chips as always, the micro-timing ones wrapping when they do not fit."""
+    rows = [list(strategy)] if strategy else []
+    used = sum(_text_w(style, text) + 20 + 8 for text in strategy)
+    for text in micro:
+        chip_w = _text_w(style, text) + 20 + 8
+        if not rows or (rows[-1] and used + chip_w > width):
+            rows.append([])
+            used = 0
+        rows[-1].append(text)
+        used += chip_w
+    return rows
+
+
 async def _draw_deck_settings(rqd: DeckRequest, width: int) -> None:
     excluded_cards = rqd.excluded_cards or []
     strategy = _deck_strategy_texts(rqd)
+    micro = _chart.micro_setting_texts(rqd)
     has_settings = any(
         (
             rqd.unit_filter,
@@ -1072,7 +1089,7 @@ async def _draw_deck_settings(rqd: DeckRequest, width: int) -> None:
             rqd.keep_after_training_state,
         )
     )
-    if not has_settings and not strategy:
+    if not has_settings and not strategy and not micro:
         return
 
     chip_fill: Color = (255, 255, 255, 185)
@@ -1119,10 +1136,10 @@ async def _draw_deck_settings(rqd: DeckRequest, width: int) -> None:
                     TextBox(text, chip_style, use_real_line_count=True).set_w(max(80, width - used)).set_padding(
                         (8, 3)
                     ).set_bg(RoundRectBg(chip_fill, 11, blur_glass=False))
-    if strategy:
+    for index, row in enumerate(_calc_chip_rows(strategy, micro, calc_style, width - label_w - 8)):
         with HSplit().set_content_align("l").set_item_align("c").set_sep(8).set_padding(0):
-            _ink(TextBox("计算设置", _CAPTION_STYLE)).set_w(label_w)
-            for text in strategy:
+            _ink(TextBox("计算设置" if index == 0 else "", _CAPTION_STYLE)).set_w(label_w)
+            for text in row:
                 _chip(text, chip_fill, style=calc_style, radius=11)
 
 
@@ -1431,6 +1448,7 @@ def _draw_hero_metric(
                 _soft_chip(delta[0], delta[1], size=13, radius=8, padding=(6, 2), alpha=36)
             if "score" in layout.metrics:
                 _algorithm_chip(algorithm, _HERO_METRIC_W // 2, size=13, padding=(6, 2), radius=8)
+        _chart.draw_deck_chart_tag(rqd, deck, size=13, padding=(6, 2), radius=8)
         if layout.music:
             Spacer(h=4)
             _draw_compare_music(deck, assets, _HERO_METRIC_W, compact=False)
@@ -1491,6 +1509,9 @@ def _draw_hero_tile(
                 inner = width - 2 * _HERO_PAD[0]
                 x = min(_HERO_METRIC_W + _HERO_SEP, inner - _support_strip_w(len(deck.support_card_data)) - 12)
                 _draw_deck_support_strip(deck, assets, max(0, x), (240, 241, 247, 255))
+            _chart.draw_hero_chart_strip(
+                rqd, deck, width - 2 * _HERO_PAD[0], _deck_accent(rqd), pt_page=_deck_score_name(rqd) == "PT"
+            )
 
 
 def _draw_list_header(rqd: DeckRequest, layout: _DeckLayout) -> None:
@@ -1529,6 +1550,8 @@ def _draw_list_value(rqd: DeckRequest, deck, key: str, layout: _DeckLayout, algo
         if key == "score":
             if delta := _challenge_delta(rqd, deck):
                 _fitted(delta[0], TextStyle(font=DEFAULT_BOLD_FONT, size=13, color=delta[1]), width)
+            _chart.draw_row_chart_range(rqd, deck, width, pt_page=_deck_score_name(rqd) == "PT")
+            _chart.draw_deck_chart_tag(rqd, deck, size=11)
             _algorithm_chip(algorithm, width)
 
 
@@ -1594,6 +1617,9 @@ def _draw_deck_results(rqd: DeckRequest, assets: _DeckRecommendAssets, layout: _
         boost = []
         if _deck_uses_live_boost(rqd):
             boost.append((f"{rqd.boost}🔥 PT×{_boost_bonus(rqd)}", _BONUS_ORANGE))
+        chart_chips, chart_soft_chips = _chart.results_header_chips(rqd)
+        chips += chart_chips
+        boost = chart_soft_chips + boost
         _section_header("推荐卡组", accent, chips=chips, soft_chips=boost, captions=_deck_results_captions(rqd))
         if not rqd.deck_data:
             TextBox("未找到符合条件的卡组", TextStyle(font=DEFAULT_BOLD_FONT, size=22, color=_RED))
@@ -1650,6 +1676,11 @@ def _draw_deck_notes(rqd: DeckRequest, width: int | None = None) -> None:
         if rqd.auto_score_notice:
             _draw_alert(rqd.auto_score_notice, _AMBER, inner, size=16)
             Spacer(h=2)
+        if rqd.chart_scoring and (notice := (rqd.chart_scoring.notice or "").strip()):
+            _draw_alert(notice, _AMBER, inner, size=16)
+            Spacer(h=2)
+        for text in _chart.chart_note_texts(rqd):
+            TextBox(text, _NOTE_STYLE, use_real_line_count=True).set_w(inner)
         if rqd.recommend_type not in {"bonus", "wl_bonus"}:
             TextBox(
                 "1~2 星卡默认全满，3~4 星及生日卡默认满级，OC 的 BFes 花前技能活动组卡为平均值，挑战组卡为最大值",
@@ -1674,6 +1705,7 @@ async def _build_deck_recommend_canvas(rqd: DeckRequest) -> Canvas:
                 await get_profile_header(rqd.profile.to_profile_card_request())
             await _draw_deck_header(rqd, assets, width)
             _draw_deck_results(rqd, assets, layout, width)
+            _chart.draw_micro_points_panel(rqd, width, _PANEL_PAD)
             if rqd.event_planner:
                 draw_event_planner_block(rqd.event_planner, assets.planner_music_imgs, width, rqd)
             _draw_deck_notes(rqd, width)
