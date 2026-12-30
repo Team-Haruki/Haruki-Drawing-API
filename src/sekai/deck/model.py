@@ -63,7 +63,7 @@ class DeckChartScoring(BaseModel):
     micro : Optional[DeckChartMicroTiming]
         微操的假设；None 表示没有开微操
     micro_points : Optional[List[DeckChartMicroPoint]]
-        这张谱面的微操点；空列表表示没有微操点，None 表示本图不展示（多歌曲对比）
+        这张谱面的微操点；空列表表示没有微操点，None 或缺省表示本图不展示（多歌曲对比）
     notice : Optional[str]
         调用方写好的提示文案（例如这首歌没有可用谱面）
     """
@@ -71,7 +71,7 @@ class DeckChartScoring(BaseModel):
     exact: bool = False
     room_owner: bool = False
     micro: DeckChartMicroTiming | None = None
-    micro_points: list[DeckChartMicroPoint] | None = Field(default_factory=list, max_length=CHART_MICRO_POINTS_MAX)
+    micro_points: list[DeckChartMicroPoint] | None = Field(default=None, max_length=CHART_MICRO_POINTS_MAX)
     notice: str | None = Field(default=None, max_length=CHART_NOTICE_MAX_LENGTH)
 
 

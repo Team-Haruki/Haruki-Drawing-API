@@ -177,7 +177,7 @@ def chart_note_texts(rqd: DeckRequest) -> list[str]:
     if scoring.micro is not None:
         texts.append("微操：在技能开始或结束的瞬间故意早打或晚打，让音符算进技能里；结果已按成功率计入微操收益")
         if scoring.room_owner:
-            texts.append("微操按你是房主计算：其他人的技能会晚一点开始，这些打法只对房主有效")
+            texts.append("微操按你是房主计算：不是房主时，技能会晚一点才开始，这些打法只对房主有效")
     return texts
 
 

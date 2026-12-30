@@ -191,7 +191,7 @@ def test_chart_scoring_accepts_the_contract_and_round_trips():
 
 
 def test_micro_points_tell_none_from_empty():
-    assert DeckChartScoring(exact=True).micro_points == []
+    assert DeckChartScoring(exact=True).micro_points is None
     assert DeckChartScoring(exact=True, micro_points=[]).micro_points == []
     assert DeckChartScoring(exact=True, micro_points=None).micro_points is None
 
