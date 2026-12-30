@@ -175,7 +175,10 @@ def chart_note_texts(rqd: DeckRequest) -> list[str]:
     if coverage == "some":
         texts.append(f"标着“{_NOT_CHART_LABEL}”的结果没有可用的谱面，仍按原来的方式估算")
     if scoring.micro is not None:
-        texts.append("微操：在技能开始或结束的瞬间故意早打或晚打，让音符算进技能里；结果已按成功率计入微操收益")
+        texts.append(
+            "微操：技能开始前一点的音符故意晚打，技能结束后一点的音符故意早打，让它们算进技能里（仍是 PERFECT）；"
+            "结果已按成功率计入微操收益"
+        )
         if scoring.room_owner:
             texts.append("微操按你是房主计算：不是房主时，技能会晚一点才开始，这些打法只对房主有效")
     return texts
