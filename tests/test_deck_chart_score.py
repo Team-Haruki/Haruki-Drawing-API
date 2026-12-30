@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 
-from PIL import Image, ImageChops
+from PIL import Image
 from pydantic import ValidationError
 import pytest
 
@@ -162,7 +162,14 @@ def _chart_texts(texts: list[str]) -> list[str]:
 
 
 def _same_pixels(a: Image.Image, b: Image.Image) -> bool:
-    return a.size == b.size and ImageChops.difference(a.convert("RGBA"), b.convert("RGBA")).getbbox() is None
+    # Not ImageChops' getbbox(): for RGBA it looks at the alpha channel only.
+    return a.size == b.size and a.convert("RGBA").tobytes() == b.convert("RGBA").tobytes()
+
+
+def test_same_pixels_sees_a_colour_change():
+    red, blue = (Image.new("RGBA", (1, 1), colour) for colour in ("red", "blue"))
+    assert _same_pixels(red, red.copy())
+    assert not _same_pixels(red, blue)
 
 
 # ---------------------------------------------------------------------------

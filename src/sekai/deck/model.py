@@ -87,7 +87,7 @@ class DeckChartScore(BaseModel):
     micro_score : Optional[int]
         计入微操期望收益后的分数
     micro_score_max : Optional[int]
-        微操全部成功时的分数
+        微操全部成功时的分数；和 micro_score 一起给出，没有 micro_score 时不画
     """
 
     score: int = Field(ge=0, le=CHART_SCORE_MAX)
