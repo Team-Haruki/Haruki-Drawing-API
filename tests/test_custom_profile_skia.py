@@ -331,6 +331,21 @@ def test_incomplete_visible_scene_declines_before_native_render(monkeypatch, tmp
     assert not _Native.called
 
 
+def test_scene_report_names_the_first_elements_that_cannot_be_drawn():
+    report = skia_mod.CustomProfileSceneReport()
+    omikuji = SimpleNamespace(kind="collection", item={"id": 1000, "targetId": 183})
+    text = SimpleNamespace(kind="text", item={"id": 3, "text": "written by the player"})
+    report.observe(omikuji, "native")
+    assert report.issues == []
+    report.observe(omikuji, "unresolved")
+    report.observe(text, "missing")
+    assert report.issues == ["collection:1000/183", "text:3"]
+    for _ in range(20):
+        report.observe(text, "missing")
+    assert len(report.issues) == 8
+    assert report.missing_elements == 21
+
+
 def test_sdf_quad_mem_field_rejects_pillow_field():
     token = begin_pillow_touch_scope()
     try:

@@ -13,6 +13,8 @@ Sampling = Literal["nearest", "bilinear", "bicubic", "lanczos"]
 AssetPath = str | Path
 
 OMIKUJI_RESULT_NATIVE_SIZE = (1480.0, 490.0)
+# Lowest edge, in card pixels, that a column of text may reach.
+_TEXT_BOTTOM = 474.0
 OMIKUJI_UNIT_COLORS: Mapping[str, Color] = {
     "piapro": (51, 204, 187, 255),
     "light_sound": (68, 85, 221, 255),
@@ -56,6 +58,28 @@ OmikujiOp: TypeAlias = OmikujiAssetOp | OmikujiRectOp | OmikujiTextOp
 class OmikujiDisplayList:
     size: tuple[int, int]
     ops: tuple[OmikujiOp, ...]
+
+
+def omikuji_text(omikuji: Mapping[str, object]) -> str:
+    """Every character the result card writes, for choosing a font that has them all."""
+    keys = ("summary", *(f"{part}{index}" for index in (1, 2, 3) for part in ("title", "description")))
+    return "".join(str(omikuji.get(key, "") or "") for key in keys)
+
+
+def _reads_vertically(text: str) -> bool:
+    """Japanese, Chinese and Korean cards are written in columns; Latin text cannot be.
+
+    The gap between the two ranges holds punctuation that Latin text uses too, such as U+2019.
+    """
+    return any(0x1100 <= ord(char) < 0x1200 or ord(char) >= 0x2E80 for char in text if not char.isspace())
+
+
+def _fitted_line(text: str, size: int, step: float, available: float) -> tuple[int, float]:
+    """Character size and pitch of one column: no overlap, and no character below the card."""
+    pitch = sum(0.5 if char in {" ", "\u3000"} else 1.0 for char in text)
+    if pitch > 0:
+        step = min(step, available / pitch)
+    return max(1, min(size, round(step))), step
 
 
 def _append_vertical_line(
@@ -108,17 +132,20 @@ def _append_summary_ops(
     height: int,
     fill: Color,
 ) -> None:
-    summary_size = round(height * 36.0 / 490.0)
+    top = height * 49.0 / 490.0
     lines = [line for line in summary.splitlines() if line]
     for index, line in enumerate(lines):
+        size, step = _fitted_line(
+            line, round(height * 36.0 / 490.0), height * 29.5 / 490.0, height * _TEXT_BOTTOM / 490.0 - top
+        )
         _append_vertical_line(
             ops,
             width * 1251.0 / 1480.0 - index * width * 44.0 / 1480.0,
-            height * 49.0 / 490.0,
+            top,
             line,
-            summary_size,
+            size,
             fill,
-            step=height * 29.5 / 490.0,
+            step=step,
         )
 
 
@@ -137,7 +164,10 @@ def _append_result_row_ops(
         return
     title_top = height * 31.0 / 490.0
     title_w = width * 44.0 / 1480.0
-    title_h = height * 94.0 / 490.0
+    clean_title = title.replace(" ", "")
+    title_step = 39.0
+    # The box is drawn for the two characters of the Japanese titles; a longer title needs a taller one.
+    title_h = height * (94.0 + title_step * max(0, len(clean_title) - 2)) / 490.0
     ops.append(
         OmikujiRectOp(
             (
@@ -149,26 +179,29 @@ def _append_result_row_ops(
             accent,
         )
     )
-    clean_title = title.replace(" ", "")
     if clean_title:
         _append_vertical_line(
             ops,
             title_left + title_w / 2.0,
             title_top + height * 27.0 / 490.0,
             clean_title,
-            round(height * 40.0 / 490.0),
+            round(height * title_step / 490.0),
             (255, 255, 255, 255),
-            step=height * 39.0 / 490.0,
+            step=height * title_step / 490.0,
         )
     if value:
+        value_top = height * 55.0 / 490.0
+        size, step = _fitted_line(
+            value, round(height * 30.0 / 490.0), height * 25.0 / 490.0, height * _TEXT_BOTTOM / 490.0 - value_top
+        )
         _append_vertical_line(
             ops,
             title_left - width * 40.0 / 1480.0,
-            height * 55.0 / 490.0,
+            value_top,
             value,
-            round(height * 30.0 / 490.0),
+            size,
             text_fill,
-            step=height * 25.0 / 490.0,
+            step=step,
         )
 
 
@@ -202,6 +235,11 @@ def build_omikuji_display_list(
             sampling="lanczos",
         )
     )
+
+    if not _reads_vertically(omikuji_text(omikuji)):
+        # The English card is a horizontal layout that is not reproduced here. Its picture and
+        # fortune are still right, and letters stacked in columns would run across the card.
+        return OmikujiDisplayList((width, height), tuple(ops))
 
     text_fill = (79, 79, 79, 255)
     _append_summary_ops(

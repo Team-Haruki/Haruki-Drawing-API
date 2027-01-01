@@ -1,6 +1,7 @@
 """Missing TMP metadata uses native BASIC metrics without losing .notdef advances."""
 
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 from PIL import ImageFont
@@ -40,6 +41,35 @@ def test_fallback_metrics_preserve_basic_glyph_bounds_and_advances(native, monke
         assert take_pillow_touch_snapshot().counts == {}
     finally:
         end_pillow_touch_scope(token)
+
+
+@pytest.mark.parametrize("size", [2048, 2049, 5000.4])
+def test_very_large_text_keeps_native_metrics(native, monkeypatch, size):
+    """The native call refuses sizes above 2048 px; a card may scale a glyph beyond that."""
+    legacy = ImageFont.truetype(str(FONT), round(size), layout_engine=ImageFont.Layout.BASIC)
+
+    def unexpected(*args):
+        pytest.fail("Pillow metrics reached")
+
+    expected = {text: (legacy.getbbox(text), legacy.getlength(text)) for text in TEXTS}
+    expected_line = legacy.getmetrics()
+    monkeypatch.setattr(ImageFont, "truetype", unexpected)
+    metrics = TMPFallbackMetrics(FONT, size)
+    for text in TEXTS:
+        bbox, advance = expected[text]
+        assert metrics.getbbox(text) == pytest.approx(bbox, abs=3)
+        assert metrics.getlength(text) == pytest.approx(advance, abs=3 * max(1, len(text)))
+    assert metrics.getmetrics() == pytest.approx(expected_line, abs=3)
+
+
+def test_native_error_is_reported_when_the_image_has_no_pillow(native, monkeypatch):
+    def reject(*args, **kwargs):
+        raise ValueError("native BASIC scaler refused the text")
+
+    monkeypatch.setattr(native, "measure_text_batch", reject)
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    with pytest.raises(ValueError, match="refused the text"):
+        TMPFallbackMetrics(FONT, 20).getlength("A")
 
 
 @pytest.mark.parametrize("failure", ["missing", "stale", "broken"])
