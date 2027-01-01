@@ -67,8 +67,11 @@ def omikuji_text(omikuji: Mapping[str, object]) -> str:
 
 
 def _reads_vertically(text: str) -> bool:
-    """Japanese, Chinese and Korean cards are written in columns; Latin text cannot be."""
-    return any(ord(char) >= 0x1100 for char in text)
+    """Japanese, Chinese and Korean cards are written in columns; Latin text cannot be.
+
+    The gap between the two ranges holds punctuation that Latin text uses too, such as U+2019.
+    """
+    return any(0x1100 <= ord(char) < 0x1200 or ord(char) >= 0x2E80 for char in text if not char.isspace())
 
 
 def _fitted_line(text: str, size: int, step: float, available: float) -> tuple[int, float]:

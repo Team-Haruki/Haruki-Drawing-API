@@ -1996,7 +1996,7 @@ def _emit_native_omikuji_collection(renderer: PNGRenderer, content: Any, scene: 
         return False
     sx, sy, angle = transform
 
-    scene.builder.register_extra_font(_OMIKUJI_FONT_IR_NAME, prepared.font_path)
+    scene.builder.register_extra_font(_omikuji_font_ir_name(prepared.font_path), prepared.font_path)
     with scene.builder.unity_subscene(
         size=prepared.display_list.size,
         anchor=renderer.unity_point(content.object_data.get("position", {})),
@@ -2028,13 +2028,21 @@ def _emit_native_omikuji_ops(scene: _SceneAssembler, prepared: _PreparedNativeOm
             left, top, right, bottom = op.rect
             scene.builder.rect((left, top), (right - left, bottom - top), fill=op.fill)
         else:
-            _emit_native_omikuji_text(scene, op, prepared.text_placements[id(op)])
+            _emit_native_omikuji_text(
+                scene, op, prepared.text_placements[id(op)], _omikuji_font_ir_name(prepared.font_path)
+            )
+
+
+def _omikuji_font_ir_name(font_path: Path) -> str:
+    """One name per font: the slips of a card can need different ones."""
+    return f"{_OMIKUJI_FONT_IR_NAME}:{font_path}"
 
 
 def _emit_native_omikuji_text(
     scene: _SceneAssembler,
     op: OmikujiTextOp,
     placement: tuple[str, float],
+    font_name: str,
 ) -> None:
     align, baseline = placement
     text_args = (
@@ -2046,7 +2054,7 @@ def _emit_native_omikuji_text(
         "align": align,
         "baseline": "alphabetic",
         "fill": op.fill,
-        "font_name": _OMIKUJI_FONT_IR_NAME,
+        "font_name": font_name,
     }
     if abs(op.rotation) < 1.0e-6:
         scene.builder.text(text_args[0], (op.pos[0], baseline), *text_args[1:], **text_kwargs)

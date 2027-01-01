@@ -262,8 +262,11 @@ def test_omikuji_columns_neither_overlap_nor_leave_the_card(length: int) -> None
         assert column[-1].pos[1] + column[-1].size / 2 <= 490
 
 
-def test_omikuji_latin_text_is_left_out_instead_of_stacked() -> None:
-    ops = _display_list(summary="Face harsh reality", title1="Wish", description1="Hard alone").ops
+@pytest.mark.parametrize(
+    "summary", ["Face harsh reality", "You\u2019ll succeed \u2014 in time\u2026", "Signs of worry.\u3000Care."]
+)
+def test_omikuji_latin_text_is_left_out_instead_of_stacked(summary: str) -> None:
+    ops = _display_list(summary=summary, title1="Wish", description1="Hard alone").ops
     assert [type(op) for op in ops] == [OmikujiAssetOp, OmikujiAssetOp]
 
 
@@ -386,3 +389,44 @@ def _walk_nodes(node: dict):
     yield node
     for child in node.get("children", ()):
         yield from _walk_nodes(child)
+
+
+@pytest.mark.skipif(
+    _native is None
+    or getattr(_native, "IR_CAPABILITY", 0) < REQUIRED_NATIVE_IR_CAPABILITY
+    or getattr(_native, "ASSET_INFO_CAPABILITY", 0) < 1
+    or getattr(_native, "TEXT_METRICS_CAPABILITY", 0) < 1,
+    reason="current native custom-profile renderer is required",
+)
+def test_two_omikuji_of_one_card_can_use_different_fonts(tmp_path: Path, monkeypatch) -> None:
+    renderer, omikuji, _paths = _renderer(tmp_path)
+    renderer.omikujis[184] = {**omikuji, "id": 184, "summary": "别的字"}
+    first = renderer.omikuji_font_path()
+    second = tmp_path / f"second{first.suffix}"
+    shutil.copyfile(first, second)
+    monkeypatch.setattr(renderer, "omikuji_font_path", lambda *, decorative, text: second if "别" in text else first)
+    monkeypatch.setattr(skia_mod, "ASSETS_BASE_DIR", tmp_path)
+    monkeypatch.setattr(skia_mod, "load_native_renderer", lambda: _native)
+    slips = [
+        {
+            "id": 1000,
+            "targetId": target,
+            "objectData": {
+                "visible": True,
+                "layer": layer,
+                "position": {"x": 0, "y": 0},
+                "scale": {"x": 1, "y": 1},
+                "rotation": {"z": 0, "w": 1},
+            },
+        }
+        for layer, target in enumerate((183, 184, 183), start=1)
+    ]
+
+    ir_json, _mem_images, report = skia_mod._build_scene(
+        renderer, {"seq": 1, "customProfileCard": {"collections": slips}}
+    )
+
+    assert report.complete
+    assert report.native_elements == 3
+    extra = json.loads(ir_json)["fonts"]["extra"]
+    assert {str(first), str(second)} <= set(extra.values())
