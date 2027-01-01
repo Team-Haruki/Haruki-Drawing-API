@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from src.core.path_safety import resolve_cli_path
@@ -1921,6 +1922,20 @@ def int_or_none(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def font_code_points(path: Path) -> frozenset[int]:
+    """Characters a font file has a glyph for."""
+    stat = path.stat()
+    return _font_code_points(path, (stat.st_mtime_ns, stat.st_size))
+
+
+@lru_cache(maxsize=32)
+def _font_code_points(path: Path, _signature: tuple[int, int]) -> frozenset[int]:
+    from fontTools.ttLib import TTFont
+
+    with TTFont(path, lazy=True) as font:
+        return frozenset(font.getBestCmap() or ())
 
 
 def summarize_resource(resource: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -5663,7 +5678,11 @@ class PNGRenderer:
             background_stem = "bg_" + cover_stem
         else:
             background_stem = f"bg_omikuji_{cover_stem}"
-        return self.first_region_asset((Path(bundle) / f"{background_stem}.png",))
+        # The master row keeps the unit's own spelling ("bg_omikuji_MORE MORE JUMP"); the exported
+        # file is named in lower case.
+        return self.first_region_asset(
+            tuple(Path(bundle) / f"{stem}.png" for stem in dict.fromkeys((background_stem.lower(), background_stem)))
+        )
 
     def omikuji_asset_path(self, omikuji: dict[str, Any], prefix: str) -> Path | None:
         for key in (
@@ -13737,14 +13756,26 @@ class PNGRenderer:
             return None
         return _int_first(row[1]) if len(row) > 1 else 0
 
-    def omikuji_font_path(self, *, decorative: bool = False) -> Path | None:
+    def omikuji_font_path(self, *, decorative: bool = False, text: str = "") -> Path | None:
+        """First deployed candidate that has every character of ``text``, else the one missing fewest.
+
+        The Japanese Mincho face has no simplified Chinese and no Korean. The Rodin face shipped with
+        each region's client has all of its region's characters.
+        """
+        needed = {ord(char) for char in text if not char.isspace()}
+        best: tuple[int, Path] | None = None
         for path in self.omikuji_font_candidates(decorative=decorative):
             try:
-                if (found := asset_file(path)) is not None and found.is_file():
-                    return found
+                if (found := asset_file(path)) is None or not found.is_file():
+                    continue
+                missing = len(needed - font_code_points(found)) if needed else 0
             except OSError:
                 continue
-        return self.general_font_path()
+            if missing == 0:
+                return found
+            if best is None or missing < best[0]:
+                best = (missing, found)
+        return best[1] if best is not None else self.general_font_path()
 
     def omikuji_font_candidates(self, *, decorative: bool = False) -> list[Path]:
         names = (

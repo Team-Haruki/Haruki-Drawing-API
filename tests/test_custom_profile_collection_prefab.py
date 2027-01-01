@@ -1,4 +1,5 @@
 from io import BytesIO
+from itertools import pairwise
 import json
 from pathlib import Path
 import shutil
@@ -17,9 +18,12 @@ from src.sekai.profile.custom_profile.collection_prefab import (
     OMIKUJI_RESULT_NATIVE_SIZE,
     OmikujiAssetOp,
     OmikujiDisplayList,
+    OmikujiRectOp,
+    OmikujiTextOp,
     PillowOmikujiAdapter,
     build_omikuji_display_list,
 )
+import src.sekai.profile.custom_profile.renderer as renderer_mod
 from src.sekai.profile.custom_profile.renderer import PROFILE_RENDER_VIEW_H, PROFILE_RENDER_VIEW_W, PNGRenderer
 import src.sekai.profile.custom_profile.skia as skia_mod
 from src.sekai.skia_renderer.canvas import REQUIRED_NATIVE_IR_CAPABILITY
@@ -224,6 +228,69 @@ def test_omikuji_display_list_skips_empty_text_rows() -> None:
 
     assert display_list.size == (148, 49)
     assert [type(op) for op in display_list.ops] == [OmikujiAssetOp, OmikujiAssetOp]
+
+
+def _display_list(**text: str):
+    return build_omikuji_display_list(
+        {"unit": "idol", **text},
+        background_path="background.png",
+        background_size=(1480, 490),
+        fortune_path="fortune.png",
+        fortune_size=(80, 300),
+    )
+
+
+def test_omikuji_title_box_holds_a_title_of_four_characters() -> None:
+    short = _display_list(title1="健康", description1="良好")
+    long = _display_list(title1="等候之人", description1="良好")
+    boxes = [next(op for op in ops.ops if isinstance(op, OmikujiRectOp)).rect for ops in (short, long)]
+    assert boxes[0][3] - boxes[0][1] == 94
+    letters = [op for op in long.ops if isinstance(op, OmikujiTextOp) and op.fill == (255, 255, 255, 255)]
+    assert [op.text for op in letters] == list("等候之人")
+    for op in letters:
+        assert boxes[1][1] <= op.pos[1] - op.size / 2
+        assert op.pos[1] + op.size / 2 <= boxes[1][3]
+
+
+@pytest.mark.parametrize("length", [4, 12, 17, 23])
+def test_omikuji_columns_neither_overlap_nor_leave_the_card(length: int) -> None:
+    ops = _display_list(summary="運" * length, title1="願望", description1="叶" * length).ops
+    for char in "運叶":
+        column = [op for op in ops if isinstance(op, OmikujiTextOp) and op.text == char]
+        assert len(column) == length
+        assert all(b.pos[1] - a.pos[1] >= a.size - 0.5 for a, b in pairwise(column))
+        assert column[-1].pos[1] + column[-1].size / 2 <= 490
+
+
+def test_omikuji_latin_text_is_left_out_instead_of_stacked() -> None:
+    ops = _display_list(summary="Face harsh reality", title1="Wish", description1="Hard alone").ops
+    assert [type(op) for op in ops] == [OmikujiAssetOp, OmikujiAssetOp]
+
+
+def test_omikuji_font_has_the_characters_of_the_text(tmp_path: Path, monkeypatch) -> None:
+    renderer, _omikuji, _paths = _renderer(tmp_path)
+    japanese, regional = tmp_path / "mincho.otf", tmp_path / "rodin.ttf"
+    for path in (japanese, regional):
+        path.write_bytes(b"font")
+    covered = {japanese: frozenset(map(ord, "願望")), regional: frozenset(map(ord, "願望这实现"))}
+    monkeypatch.setattr(renderer, "omikuji_font_candidates", lambda *, decorative: [japanese, regional])
+    monkeypatch.setattr(renderer_mod, "asset_file", lambda path: path)
+    monkeypatch.setattr(renderer_mod, "font_code_points", covered.__getitem__)
+
+    assert renderer.omikuji_font_path() == japanese
+    assert renderer.omikuji_font_path(text="願 望") == japanese
+    assert renderer.omikuji_font_path(text="願望这") == regional
+    # Nothing has every character: the font that misses fewest.
+    assert renderer.omikuji_font_path(text="实现吧") == regional
+
+
+def test_font_code_points_reads_a_real_font() -> None:
+    font = Path(__file__).resolve().parents[1] / "data/SourceHanSansSC-Regular.otf"
+    if not font.is_file():
+        pytest.skip("fixture font required")
+    points = renderer_mod.font_code_points(font)
+    assert {ord("这"), ord("願")} <= points
+    assert 0xE0061 not in points
 
 
 def test_omikuji_adapter_reports_missing_required_asset() -> None:

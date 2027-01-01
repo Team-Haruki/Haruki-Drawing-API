@@ -5,6 +5,9 @@ from importlib import import_module
 from pathlib import Path
 from stat import S_ISREG
 
+# Largest font size the native text metrics accept (MAX_TEXT_METRICS_SIZE in text_metrics.rs).
+_NATIVE_MAX_SIZE = 2048
+
 
 def _native():
     try:
@@ -23,16 +26,38 @@ class NativeFontMetrics:
     # with callers that also accept a caller-owned legacy font.
     layout_engine: int = 0
 
+    def _measure_native(self, native, text: str):
+        size = min(self.size, _NATIVE_MAX_SIZE)
+        measured = native.measure_text_batch("", self.path, [(text, size)], engine="freetype_basic")[0]
+        if size == self.size:
+            return measured
+        # Hinting no longer moves an outline by a visible amount at this size, so larger text
+        # takes the metrics of the largest supported size, scaled.
+        scale = self.size / size
+        return {
+            "pillow_bbox": tuple(round(value * scale) for value in measured["pillow_bbox"]),
+            "advance": measured["advance"] * scale,
+            "ascent": round(measured["ascent"] * scale),
+            "descent": round(measured["descent"] * scale),
+        }
+
     def _measure(self, text: str):
         native = _native()
+        native_error: Exception | None = None
         if native is not None:
             try:
-                return native.measure_text_batch("", self.path, [(text, self.size)], engine="freetype_basic")[0]
-            except (AttributeError, OSError, RuntimeError, ValueError):
-                pass
+                return self._measure_native(native, text)
+            except (AttributeError, OSError, RuntimeError, ValueError) as exc:
+                native_error = exc
         # Layout runs before render_canvas_payload's fail-open boundary. Keep a
         # broken extension from breaking the legacy renderer's layout as well.
-        from PIL import ImageFont
+        try:
+            from PIL import ImageFont
+        except ImportError:
+            # The service image has no Pillow. The native error says what went wrong.
+            if native_error is not None:
+                raise native_error from None
+            raise
 
         from src.core.pillow_telemetry import PILLOW_TOUCH_TEXT_METRIC, record_pillow_touch
 

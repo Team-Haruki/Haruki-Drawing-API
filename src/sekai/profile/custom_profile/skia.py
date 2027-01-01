@@ -48,6 +48,7 @@ from src.sekai.profile.custom_profile.collection_prefab import (
     OmikujiRectOp,
     OmikujiTextOp,
     build_omikuji_display_list,
+    omikuji_text,
 )
 from src.sekai.profile.custom_profile.diagnostics import capture_safe_exception, persist_custom_profile_diagnostic
 from src.sekai.profile.custom_profile.general_prefab import (
@@ -137,6 +138,7 @@ from src.sekai.profile.custom_profile.renderer import (
     content_data_id,
     hex_to_rgba,
     honor_customization_from,
+    int_or_none,
     unity_tint_rgba,
 )
 from src.sekai.profile.custom_profile.svg import unity_rotation_degrees
@@ -199,6 +201,18 @@ _EMBEDDED_CARD_SPRITE = "embedded.card."
 _NATIVE_CARD_GENERAL_PREFABS = frozenset({"LeaderCard", "Deck"})
 
 
+def _element_label(content: Any) -> str:
+    """Kind and master IDs of one element, without anything the player wrote."""
+    item = getattr(content, "item", None) or {}
+    label = f"{content.kind}:{content_data_id(content.kind, item)}"
+    target_id = int_or_none(item.get("targetId"))
+    return f"{label}/{target_id}" if target_id else label
+
+
+# A card names at most this many elements that could not be drawn in its log line.
+_MAX_LOGGED_ISSUES = 8
+
+
 @dataclass(slots=True)
 class CustomProfileSceneReport:
     elements_total: int = 0
@@ -212,6 +226,8 @@ class CustomProfileSceneReport:
     mem_images: int = 0
     mem_bytes: int = 0
     classifications_by_kind: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Master IDs ("collection:1000/183") of the first elements that could not be drawn.
+    issues: list[str] = field(default_factory=list)
 
     @property
     def complete(self) -> bool:
@@ -257,6 +273,8 @@ class CustomProfileSceneReport:
             "unresolved": "unresolved_elements",
         }.get(resolved_classification, "unresolved_elements")
         setattr(self, counter, getattr(self, counter) + 1)
+        if resolved_classification in {"missing", "unresolved"} and len(self.issues) < _MAX_LOGGED_ISSUES:
+            self.issues.append(_element_label(content))
 
     def metrics(self) -> dict[str, Any]:
         issues_by_kind: dict[str, dict[str, int]] = {}
@@ -1814,7 +1832,7 @@ async def try_render_custom_profile_card_attempt(
         context = current_request_context()
         logger.warning(
             "custom_profile.scene id=%s complete=false visible=%d native=%d hybrid=%d "
-            "missing=%d unresolved=%d mem_images=%d mem_bytes=%d issues_by_kind=%s",
+            "missing=%d unresolved=%d mem_images=%d mem_bytes=%d issues_by_kind=%s region=%s issues=%s",
             context["request_id"],
             report.visible_elements,
             report.native_elements,
@@ -1824,6 +1842,8 @@ async def try_render_custom_profile_card_attempt(
             report.mem_images,
             report.mem_bytes,
             scene_metrics["issues_by_kind"],
+            request.region,
+            report.issues,
         )
         return CustomProfileSkiaAttempt(None, OUTCOME_FALLBACK, report=report)
     try:
@@ -2093,7 +2113,7 @@ def _prepare_native_omikuji(renderer: PNGRenderer, content: Any) -> _PreparedNat
     fortune_info = _native_asset_info(fortune_asset)
     if background_info is None or fortune_info is None:
         return None
-    font_path = renderer.omikuji_font_path(decorative=False)
+    font_path = renderer.omikuji_font_path(decorative=False, text=omikuji_text(omikuji))
     metrics = _NativeGeneralTextMetrics.create(font_path, expected_font_name="omikuji")
     if metrics is None or font_path is None:
         return None

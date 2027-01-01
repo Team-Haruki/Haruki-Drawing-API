@@ -2515,6 +2515,31 @@ def test_custom_profile_omikuji_collection_uses_target_master_row(tmp_path: Path
     assert rendered[0].getchannel("A").getbbox() is not None
 
 
+@pytest.mark.parametrize("cover", ["omikuji_MORE MORE JUMP", "VividBADSQUAD"])
+def test_custom_profile_omikuji_background_uses_the_exported_lower_case_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cover: str
+) -> None:
+    renderer = _make_renderer(tmp_path, resources={})
+    exported = f"bg_omikuji_{cover.removeprefix('omikuji_')}.png".lower()
+    asked: list[str] = []
+
+    def find(rels):
+        # The bucket tells upper and lower case apart, unlike some local file systems.
+        asked.extend(rel.name for rel in rels)
+        return next((rel for rel in rels if rel.name == exported), None)
+
+    monkeypatch.setattr(renderer, "first_region_asset", find)
+    path = renderer.omikuji_background_asset_path(
+        {
+            "omikujiCoverAssetbundleName": "lottery_game/new_year_2027_material",
+            "omikujiCoverFilePath": cover,
+        }
+    )
+
+    assert path == Path("lottery_game/new_year_2027_material") / exported
+    assert len(asked) == 2
+
+
 def test_custom_profile_omikuji_collection_requires_material_assets(tmp_path: Path) -> None:
     renderer = _make_renderer(
         tmp_path,
